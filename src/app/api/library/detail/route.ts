@@ -88,7 +88,10 @@ export async function GET(request: NextRequest): Promise<NextResponse<ApiResult<
 
     const metadataIds = [...new Set(grouped.map((row) => row.musicMetadataId).filter((id): id is string => Boolean(id)))];
     const metadataRows = metadataIds.length
-      ? await prisma.musicMetadata.findMany({ where: { id: { in: metadataIds } } })
+      ? await prisma.musicMetadata.findMany({
+        where: { id: { in: metadataIds } },
+        select: { id: true, durationMs: true, title: true, artistName: true, albumName: true, status: true, qualityScore: true, confidence: true, recordingMbid: true, releaseDate: true, tags: true, coverArtUrl: true, qualityFlags: true, source: true },
+      })
       : [];
     const metadataById = new Map(metadataRows.map((row) => [row.id, row]));
 

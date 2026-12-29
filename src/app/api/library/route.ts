@@ -54,7 +54,12 @@ export async function GET(request: NextRequest): Promise<NextResponse<ApiResult<
 
     const metadataIds = [...new Set(grouped.map((row) => row.musicMetadataId).filter((id): id is string => Boolean(id)))];
     const metadataRows = metadataIds.length
-      ? await prisma.musicMetadata.findMany({ where: { id: { in: metadataIds } } })
+      ? await prisma.musicMetadata.findMany({
+        where: { id: { in: metadataIds } },
+        // Filtering and sorting need these fields for the full library. The
+        // heavier display-only metadata is loaded just for the requested page.
+        select: { id: true, durationMs: true, title: true, artistName: true, albumName: true, status: true, qualityScore: true, confidence: true, recordingMbid: true, tags: true },
+      })
       : [];
     const metadataById = new Map(metadataRows.map((row) => [row.id, row]));
 
@@ -92,18 +97,14 @@ export async function GET(request: NextRequest): Promise<NextResponse<ApiResult<
         lastPlayedAt: row._max.listenedAt?.toISOString() ?? new Date(0).toISOString(),
         metadata: {
           status,
-          releaseDate: metadata?.releaseDate ?? null,
+          releaseDate: null,
           tags: metadata?.tags ?? [],
-          coverArtUrl: metadata?.coverArtUrl ?? null,
+          coverArtUrl: null,
           confidence: metadata?.confidence ?? null,
           qualityScore: metadata?.qualityScore ?? null,
-          qualityFlags: metadata?.qualityFlags ?? [],
+          qualityFlags: [],
           quality,
-          source: metadata?.source === "RECORDING_MBID"
-            ? "recording_mbid"
-            : metadata?.source === "TEXT_SEARCH"
-              ? "text_search"
-              : null,
+          source: null,
         },
       };
     });
@@ -142,6 +143,20 @@ export async function GET(request: NextRequest): Promise<NextResponse<ApiResult<
     const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
     const page = Math.min(requestedPage, totalPages);
     const items = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+    const pageIds = [...new Set(items.flatMap((item) => item.identity.musicMetadataId ? [item.identity.musicMetadataId] : []))];
+    const pageMetadata = pageIds.length ? await prisma.musicMetadata.findMany({
+      where: { id: { in: pageIds } },
+      select: { id: true, releaseDate: true, coverArtUrl: true, qualityFlags: true, source: true },
+    }) : [];
+    const pageMetadataById = new Map(pageMetadata.map((row) => [row.id, row]));
+    for (const item of items) {
+      const metadata = item.identity.musicMetadataId ? pageMetadataById.get(item.identity.musicMetadataId) : undefined;
+      if (!metadata) continue;
+      item.metadata.releaseDate = metadata.releaseDate;
+      item.metadata.coverArtUrl = metadata.coverArtUrl;
+      item.metadata.qualityFlags = metadata.qualityFlags;
+      item.metadata.source = metadata.source === "RECORDING_MBID" ? "recording_mbid" : metadata.source === "TEXT_SEARCH" ? "text_search" : null;
+    }
     return NextResponse.json({ ok: true, data: { items, total: filtered.length, page, pageSize: PAGE_SIZE, totalPages, facets, quality } });
   } catch (error) {
     console.error("[GET /api/library]", error);
