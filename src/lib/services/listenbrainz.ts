@@ -1,4 +1,5 @@
 import { normalizeMusicBrainzId, normalizeMusicText, sanitizeMusicText } from "@/lib/services/music-normalization";
+import { ListenBrainzTemporaryError, readListenBrainzJson } from "@/lib/listenbrainz-response";
 
 const BASE_URL = "https://api.listenbrainz.org/1";
 const USER_AGENT = "Odyssey.fm/0.1 (https://odyssey-fm.vercel.app)";
@@ -8,12 +9,11 @@ type RawListen = { listened_at?: number; track_metadata?: { track_name?: string;
 export type ListenBrainzPreview = { username: string; totalListens: number; firstListenAt: string | null; lastListenAt: string | null; topArtists: Array<{ name: string; listens: number }>; dataReady: boolean };
 
 async function request<T>(path: string): Promise<T | null> {
-  const response = await fetch(`${BASE_URL}${path}`, { headers: { "User-Agent": USER_AGENT, Accept: "application/json" }, cache: "no-store" });
+  const response = await fetch(`${BASE_URL}${path}`, { headers: { "User-Agent": USER_AGENT, Accept: "application/json" }, cache: "no-store" }).catch(() => {
+    throw new ListenBrainzTemporaryError("Não foi possível conectar ao ListenBrainz. O Odyssey tentará novamente.");
+  });
   if (response.status === 204) return null;
-  if (response.status === 404) throw new Error("Usuário não encontrado no ListenBrainz.");
-  if (response.status === 429) throw new Error("O ListenBrainz pediu uma pausa. Tente novamente em instantes.");
-  if (!response.ok) throw new Error("Não foi possível consultar o ListenBrainz agora.");
-  return response.json() as Promise<T>;
+  return readListenBrainzJson<T>(response);
 }
 
 export async function getListenBrainzPreview(username: string): Promise<ListenBrainzPreview> {
@@ -61,12 +61,14 @@ export async function getListenBrainzListenPage(
   const params = new URLSearchParams({ count: String(Math.min(Math.max(count, 1), 1000)) });
   if (maxTimestamp) params.set("max_ts", String(Math.floor(maxTimestamp)));
   if (minTimestamp) params.set("min_ts", String(Math.floor(minTimestamp)));
-  const response = await fetch(`${BASE_URL}/user/${encodeURIComponent(username)}/listens?${params}`, { headers: { "User-Agent": USER_AGENT, Accept: "application/json" }, cache: "no-store" });
-  if (response.status === 404) throw new Error("Usuário não encontrado no ListenBrainz.");
-  if (response.status === 429) throw new Error("O ListenBrainz pediu uma pausa. Tente novamente em instantes.");
-  if (!response.ok) throw new Error("Não foi possível importar as escutas do ListenBrainz agora.");
-  const data = await response.json() as { payload?: { listens?: RawListen[] } };
-  const rawListens = data.payload?.listens ?? [];
+  const response = await fetch(`${BASE_URL}/user/${encodeURIComponent(username)}/listens?${params}`, { headers: { "User-Agent": USER_AGENT, Accept: "application/json" }, cache: "no-store" }).catch(() => {
+    throw new ListenBrainzTemporaryError("Não foi possível conectar ao ListenBrainz. O Odyssey tentará novamente.");
+  });
+  const data = await readListenBrainzJson<{ payload?: { listens?: RawListen[] } }>(response);
+  if (!Array.isArray(data?.payload?.listens)) {
+    throw new ListenBrainzTemporaryError("O ListenBrainz enviou uma resposta incompleta. O Odyssey tentará novamente.");
+  }
+  const rawListens = data.payload.listens;
   const timestamps = rawListens.flatMap((listen) => typeof listen.listened_at === "number" ? [listen.listened_at] : []);
   const listens = rawListens.flatMap((listen) => {
     const metadata = listen.track_metadata;

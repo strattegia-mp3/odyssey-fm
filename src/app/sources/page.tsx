@@ -69,6 +69,17 @@ const PAUSE_BETWEEN_BATCHES_MS = 350;
 
 const formatNumber = (value: number) => value.toLocaleString("pt-BR");
 
+async function readApiResponse<T>(response: Response): Promise<{ ok: boolean; data?: T; error?: string; retryable?: boolean; retryAfterMs?: number }> {
+  if (!(response.headers.get("content-type") ?? "").includes("application/json")) {
+    throw new Error("O servidor respondeu de forma inesperada. Seu progresso está salvo; tente novamente em instantes.");
+  }
+  try {
+    return await response.json();
+  } catch {
+    throw new Error("A resposta do servidor está incompleta. Seu progresso está salvo; tente novamente em instantes.");
+  }
+}
+
 export default function SourcesPage() {
   const [username, setUsername] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -119,7 +130,7 @@ export default function SourcesPage() {
 
     void fetch(`/api/listenbrainz/preview?username=${encodeURIComponent(freshLinkedSource.username)}`)
       .then(async (response) => {
-        const json = (await response.json()) as { ok: boolean; data?: Preview; error?: string };
+        const json = await readApiResponse<Preview>(response);
         if (!response.ok || !json.ok || !json.data) {
           throw new Error(json.error ?? "Não foi possível preparar a prévia da sua conta.");
         }
@@ -148,11 +159,7 @@ export default function SourcesPage() {
       const response = await fetch(
         "/api/listenbrainz/preview?username=" + encodeURIComponent(username.trim()),
       );
-      const json = (await response.json()) as {
-        ok: boolean;
-        data?: Preview;
-        error?: string;
-      };
+      const json = await readApiResponse<Preview>(response);
       if (!json.ok || !json.data) {
         throw new Error(json.error ?? "Não foi possível encontrar esse perfil.");
       }
@@ -210,16 +217,32 @@ export default function SourcesPage() {
       metadataRetryAfterMs = null;
       publishProgress();
 
-      const response = await fetch("/api/sources/listenbrainz/import", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sourceId, mode: "history" }),
-      });
-      const json = (await response.json()) as {
-        ok: boolean;
-        data?: HistoryResult;
-        error?: string;
-      };
+      let retryCount = 0;
+      let json: Awaited<ReturnType<typeof readApiResponse<HistoryResult>>>;
+      while (true) {
+        const response = await fetch("/api/sources/listenbrainz/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sourceId, mode: "history" }),
+        });
+        json = await readApiResponse<HistoryResult>(response);
+        if (!(response.status === 503 && json.retryable)) break;
+
+        // Only retry the explicit upstream-unavailable response; generic
+        // gateway failures may have an unknown request outcome.
+        const baseDelay = Math.max(30_000, json.retryAfterMs ?? 30_000);
+        const delay = Math.min(300_000, baseDelay * 2 ** Math.min(retryCount, 4));
+        retryCount += 1;
+        const until = Date.now() + delay;
+        while (!stopImportRef.current && Date.now() < until) {
+          statusLabel = `ListenBrainz indisponível. Nova tentativa em ${Math.ceil((until - Date.now()) / 1_000)}s…`;
+          publishProgress();
+          await new Promise((resolve) => window.setTimeout(resolve, Math.min(1_000, until - Date.now())));
+        }
+        if (stopImportRef.current) return publishProgress();
+        statusLabel = "Consultando o ListenBrainz novamente…";
+        publishProgress();
+      }
       if (!json.ok || !json.data) {
         throw new Error(json.error ?? "Não foi possível importar o histórico.");
       }
@@ -304,18 +327,21 @@ export default function SourcesPage() {
 
   async function resumeAutopilot(source: Source) {
     setError(null);
-    const response = await fetch("/api/sources/listenbrainz/import", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sourceId: source.id, action: "resume" }),
-    });
-    if (!response.ok) throw new Error("Não foi possível retomar a importação automática.");
-    await startAutomaticImport(
-      source.id,
-      source.historyScannedCount,
-      source.historyImportedCount,
-      source.totalListensEstimate,
-    );
+    try {
+      const response = await fetch("/api/sources/listenbrainz/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sourceId: source.id, action: "resume" }),
+      });
+      const json = await readApiResponse(response);
+      if (!response.ok || !json.ok) throw new Error(json.error ?? "Não foi possível retomar a importação automática.");
+      setSources((current) => current.map((item) => item.id === source.id
+        ? { ...item, autoImportEnabled: true, autoImportPausedAt: null, lastError: null }
+        : item));
+      await startAutomaticImport(source.id, source.historyScannedCount, source.historyImportedCount, source.totalListensEstimate);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Não foi possível retomar a importação automática.");
+    }
   }
 
   useEffect(() => {
@@ -354,11 +380,7 @@ export default function SourcesPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ username: preview.username }),
       });
-      const json = (await response.json()) as {
-        ok: boolean;
-        data?: { id: string };
-        error?: string;
-      };
+      const json = await readApiResponse<{ id: string }>(response);
       if (!json.ok || !json.data) {
         throw new Error(json.error ?? "Não foi possível salvar a fonte.");
       }
@@ -630,7 +652,7 @@ export default function SourcesPage() {
                                   <Clock3 className="mt-0.5 shrink-0" size={13} />
                                   Você pode sair. O progresso fica salvo e o piloto retoma automaticamente quando você voltar ao Odyssey.
                                 </p>
-                                {source.lastError && <p className="mt-3 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs leading-relaxed text-amber-100">Última pausa: {source.lastError}</p>}
+                                {source.lastError && <p className="mt-3 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs leading-relaxed text-amber-100">Última pausa: {source.lastError.includes("Unexpected token") ? "O ListenBrainz retornou uma página de verificação temporária. Tente retomar quando o serviço estiver disponível." : source.lastError}</p>}
                               </>
                             )}
                           </div>

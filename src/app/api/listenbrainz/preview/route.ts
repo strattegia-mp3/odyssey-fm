@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getListenBrainzPreview } from "@/lib/services/listenbrainz";
+import { ListenBrainzTemporaryError } from "@/lib/listenbrainz-response";
 
 export const runtime = "nodejs";
 
@@ -9,6 +10,6 @@ export async function GET(request: NextRequest) {
   try {
     return NextResponse.json({ ok: true, data: await getListenBrainzPreview(username) }, { headers: { "Cache-Control": "private, max-age=60" } });
   } catch (error) {
-    return NextResponse.json({ ok: false, error: error instanceof Error ? error.message : "Não foi possível consultar o ListenBrainz." }, { status: 502 });
+    return NextResponse.json({ ok: false, error: error instanceof Error ? error.message : "Não foi possível consultar o ListenBrainz." }, { status: error instanceof ListenBrainzTemporaryError ? 503 : 502 });
   }
 }

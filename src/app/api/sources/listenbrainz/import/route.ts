@@ -6,6 +6,7 @@ import {
   type ListenBrainzListenPage,
 } from "@/lib/services/listenbrainz";
 import { enrichPendingMusicMetadata } from "@/lib/services/music-metadata";
+import { ListenBrainzTemporaryError } from "@/lib/listenbrainz-response";
 
 export const runtime = "nodejs";
 
@@ -167,28 +168,31 @@ export async function POST(request: NextRequest) {
       count: 1000,
       maxTimestamp: cursor,
     });
-    const result = await prisma.listenBrainzListen.createMany({
-      data: page.listens.map((listen) => ({ ...listen, userId: session.user.id, sourceId: source.id })),
-      skipDuplicates: true,
-    });
     const hasMoreHistory = page.scanned === 1000 && page.oldestTimestamp !== null;
-    const updated = await prisma.listenBrainzSource.update({
-      where: { id: source.id },
-      data: {
-        lastImportedAt: new Date(),
-        lastAutomaticImportAt: new Date(),
-        lastError: null,
-        historyImportCursor: hasMoreHistory ? page.oldestTimestamp : null,
-        historyImportComplete: !hasMoreHistory,
-        historyImportedCount: { increment: result.count },
-        historyScannedCount: { increment: page.scanned },
-      },
-      select: {
-        historyImportComplete: true,
-        historyImportedCount: true,
-        historyScannedCount: true,
-        totalListensEstimate: true,
-      },
+    // Save listens and checkpoint together. A timed-out response can be
+    // retried without advancing counters twice if another request won.
+    const { result, updated, committed } = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.listenBrainzSource.updateMany({
+        where: { id: source.id, userId: source.userId, historyImportCursor: source.historyImportCursor, historyImportComplete: false },
+        data: {
+          lastImportedAt: new Date(),
+          lastAutomaticImportAt: new Date(),
+          lastError: null,
+          historyImportCursor: hasMoreHistory ? page.oldestTimestamp : null,
+          historyImportComplete: !hasMoreHistory,
+          historyScannedCount: { increment: page.scanned },
+        },
+      });
+      const result = claimed.count ? await tx.listenBrainzListen.createMany({
+        data: page.listens.map((listen) => ({ ...listen, userId: source.userId, sourceId: source.id })),
+        skipDuplicates: true,
+      }) : { count: 0 };
+      const updated = await tx.listenBrainzSource.update({
+        where: { id: source.id },
+        data: claimed.count ? { historyImportedCount: { increment: result.count } } : {},
+        select: { historyImportComplete: true, historyImportedCount: true, historyScannedCount: true, totalListensEstimate: true },
+      });
+      return { result, updated, committed: claimed.count > 0 };
     });
     // Import is the primary journey. A small metadata batch follows each page
     // automatically, so longer histories improve progressively with no second
@@ -197,7 +201,7 @@ export async function POST(request: NextRequest) {
       console.error("[ListenBrainz import enrichment]", error);
       return null;
     });
-    const hasMore = hasMoreHistory || (enrichment?.remaining ?? 0) > 0;
+    const hasMore = !updated.historyImportComplete || (enrichment?.remaining ?? 0) > 0;
     if (!hasMore) {
       await prisma.listenBrainzSource.update({
         where: { id: source.id },
@@ -209,7 +213,7 @@ export async function POST(request: NextRequest) {
       data: {
         mode,
         imported: result.count,
-        scanned: page.scanned,
+        scanned: committed ? page.scanned : 0,
         hasMore,
         completed: updated.historyImportComplete && (enrichment?.remaining ?? 0) === 0,
         totalImported: updated.historyImportedCount,
@@ -220,6 +224,10 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Não foi possível importar escutas.";
+    if (error instanceof ListenBrainzTemporaryError) {
+      await prisma.listenBrainzSource.update({ where: { id: source.id }, data: { lastError: message } });
+      return NextResponse.json({ ok: false, error: message, retryable: true, retryAfterMs: error.retryAfterMs }, { status: 503 });
+    }
     await prisma.listenBrainzSource.update({
       where: { id: source.id },
       data: { lastError: message, autoImportEnabled: false, autoImportPausedAt: new Date() },
