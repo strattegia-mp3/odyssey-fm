@@ -12,8 +12,8 @@ const MUSICBRAINZ_BASE_URL = "https://musicbrainz.org/ws/2";
 const COVER_ART_BASE_URL = "https://coverartarchive.org";
 const USER_AGENT = "Odyssey.fm/0.1 (https://odyssey-fm.vercel.app)";
 const MIN_REQUEST_INTERVAL_MS = 1_500;
-const MAX_RETRIES = 2;
 let nextMusicBrainzRequestAt = 0;
+let requestSlot = Promise.resolve();
 
 export class MusicBrainzRateLimitError extends Error {
   constructor(public readonly retryAfterMs: number) {
@@ -72,38 +72,48 @@ export function createMusicLookupKey(input: {
 
 const sleep = (milliseconds: number) => new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 
-function retryAfterMs(response: Response, attempt: number) {
+function retryAfterMs(response: Response) {
   const value = response.headers.get("retry-after");
   const seconds = value ? Number(value) : Number.NaN;
   return Number.isFinite(seconds) && seconds > 0
-    ? Math.ceil(seconds * 1_000)
-    : 3_000 * (attempt + 1);
+    ? Math.min(300_000, Math.max(30_000, Math.ceil(seconds * 1_000)))
+    : 30_000;
 }
 
 async function waitForGlobalMusicBrainzSlot() {
-  const wait = Math.max(0, nextMusicBrainzRequestAt - Date.now());
-  if (wait) await sleep(wait);
-  nextMusicBrainzRequestAt = Date.now() + MIN_REQUEST_INTERVAL_MS;
+  // Reserve slots sequentially within this server instance. Other instances
+  // may share an outbound IP, so the remote 429/503 remains authoritative.
+  const previous = requestSlot;
+  let release!: () => void;
+  requestSlot = new Promise<void>((resolve) => { release = resolve; });
+  await previous;
+  try {
+    const wait = Math.max(0, nextMusicBrainzRequestAt - Date.now());
+    if (wait > 5_000) throw new MusicBrainzRateLimitError(wait);
+    if (wait) await sleep(wait);
+    nextMusicBrainzRequestAt = Date.now() + MIN_REQUEST_INTERVAL_MS;
+  } finally {
+    release();
+  }
 }
 
 async function musicBrainzRequest<T>(path: string): Promise<T> {
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
-    await waitForGlobalMusicBrainzSlot();
-    const response = await fetch(`${MUSICBRAINZ_BASE_URL}${path}`, {
-      headers: { Accept: "application/json", "User-Agent": USER_AGENT },
-      cache: "no-store",
-    });
-    if (response.status === 404) throw new Error("METADATA_NOT_FOUND");
-    if (response.status === 503 || response.status === 429) {
-      const delay = retryAfterMs(response, attempt);
-      nextMusicBrainzRequestAt = Math.max(nextMusicBrainzRequestAt, Date.now() + delay);
-      if (attempt < MAX_RETRIES) continue;
-      throw new MusicBrainzRateLimitError(delay);
-    }
-    if (!response.ok) throw new Error("MUSICBRAINZ_UNAVAILABLE");
-    return response.json() as Promise<T>;
+  await waitForGlobalMusicBrainzSlot();
+  const response = await fetch(`${MUSICBRAINZ_BASE_URL}${path}`, {
+    headers: { Accept: "application/json", "User-Agent": USER_AGENT },
+    cache: "no-store",
+    signal: AbortSignal.timeout(7_000),
+  });
+  if (response.status === 404) throw new Error("METADATA_NOT_FOUND");
+  if (response.status === 503 || response.status === 429) {
+    const delay = retryAfterMs(response);
+    nextMusicBrainzRequestAt = Math.max(nextMusicBrainzRequestAt, Date.now() + delay);
+    // Return control to the caller instead of spending a serverless request
+    // sleeping and retrying several times.
+    throw new MusicBrainzRateLimitError(delay);
   }
-  throw new MusicBrainzRateLimitError(3_000);
+  if (!response.ok) throw new Error("MUSICBRAINZ_UNAVAILABLE");
+  return response.json() as Promise<T>;
 }
 
 function chooseRelease(releases: MusicBrainzRelease[] | undefined, wantedAlbum: string | null) {
@@ -191,12 +201,15 @@ export async function resolveMusicMetadata(input: {
     const result = await musicBrainzRequest<{ recordings?: MusicBrainzRecording[] }>(
       `/recording?query=${searchQuery(input.trackName, input.artistName, input.releaseName)}&limit=5&inc=artists+releases+tags&fmt=json`,
     );
-    const candidate = result.recordings?.[0];
-    const score = Number(candidate?.score ?? 0);
     // MusicBrainz scores 0–100. Text matches need a stricter threshold because
     // imported plays can contain remasters, covers and similarly named tracks.
-    if (!candidate || score < 90) return null;
-    return toCandidate(candidate, "TEXT_SEARCH", score, input);
+    for (const candidate of result.recordings ?? []) {
+      const score = Number(candidate.score ?? 0);
+      if (score < 90) continue;
+      const match = toCandidate(candidate, "TEXT_SEARCH", score, input);
+      if (match) return match;
+    }
+    return null;
   } catch (error) {
     if (error instanceof Error && error.message === "METADATA_NOT_FOUND") return null;
     throw error;

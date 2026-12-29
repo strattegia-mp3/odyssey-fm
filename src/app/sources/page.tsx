@@ -41,10 +41,21 @@ type HistoryResult = {
   scanned: number;
   hasMore: boolean;
   completed?: boolean;
+  historyImportComplete?: boolean;
   totalImported?: number;
   totalScanned?: number;
   estimatedTotal?: number | null;
   enrichment?: { resolved: number; linked: number; remaining: number; failed: number; rateLimited: boolean; retryAfterMs: number | null } | null;
+};
+
+type EnrichmentResult = {
+  resolved: number;
+  linked: number;
+  noMatch: number;
+  failed: number;
+  remaining: number;
+  rateLimited: boolean;
+  retryAfterMs: number | null;
 };
 
 type BatchProgress = {
@@ -56,6 +67,7 @@ type BatchProgress = {
   totalImported: number;
   estimatedTotal: number | null;
   completed: boolean;
+  historyImportComplete: boolean;
   enrichedInBatch: number;
   metadataRemaining: number | null;
   metadataRateLimited: boolean;
@@ -182,6 +194,7 @@ export default function SourcesPage() {
     let totalScanned = initialScanned;
     let totalImported = initialImported;
     let completed = false;
+    let historyImportComplete = false;
     let enrichedInBatch = 0;
     let metadataRemaining: number | null = null;
     let metadataRateLimited = false;
@@ -198,6 +211,7 @@ export default function SourcesPage() {
         totalImported,
         estimatedTotal,
         completed,
+        historyImportComplete,
         enrichedInBatch,
         metadataRemaining,
         metadataRateLimited,
@@ -253,18 +267,24 @@ export default function SourcesPage() {
       totalImported = json.data.totalImported ?? initialImported + importedInBatch;
       estimatedTotal = json.data.estimatedTotal ?? estimatedTotal;
       completed = Boolean(json.data.completed) || !json.data.hasMore;
+      historyImportComplete = Boolean(json.data.historyImportComplete);
       enrichedInBatch += json.data.enrichment?.resolved ?? 0;
       metadataRemaining = json.data.enrichment?.remaining ?? metadataRemaining;
       metadataRateLimited = Boolean(json.data.enrichment?.rateLimited);
       metadataRetryAfterMs = json.data.enrichment?.retryAfterMs ?? null;
       statusLabel = metadataRateLimited
         ? "MusicBrainz pediu uma pequena pausa; suas escutas continuam protegidas."
-        : `Página ${page + 1} salva e catálogo atualizado.`;
+        : historyImportComplete ? "Histórico importado. Analisando o catálogo…" : `Página ${page + 1} salva e catálogo atualizado.`;
       const progress = publishProgress();
 
       const cooldownMs = metadataRetryAfterMs;
-      if (metadataRateLimited && cooldownMs && !stopImportRef.current) {
-        await new Promise((resolve) => window.setTimeout(resolve, Math.max(cooldownMs, 3_000)));
+      if (cooldownMs && !stopImportRef.current) {
+        const until = Date.now() + cooldownMs;
+        while (!stopImportRef.current && Date.now() < until) {
+          statusLabel = `Catálogo temporariamente indisponível. Nova tentativa em ${Math.ceil((until - Date.now()) / 1_000)}s…`;
+          publishProgress();
+          await new Promise((resolve) => window.setTimeout(resolve, Math.min(1_000, Math.max(0, until - Date.now()))));
+        }
       }
 
       if (completed || stopImportRef.current) return progress;
@@ -310,6 +330,66 @@ export default function SourcesPage() {
       await loadSources();
     }
   }, [importBatch, loadSources]);
+
+  // The imported catalogue can continue independently if the final page of
+  // ListenBrainz history is unavailable or the import was paused.
+  async function startCatalogueEnrichment(source: Source) {
+    if (importingSourceId) return;
+    autoResumeStartedRef.current.add(source.id);
+    stopImportRef.current = false;
+    setPauseRequested(false);
+    setError(null);
+    setImportingSourceId(source.id);
+    let remaining = source.metadataPendingCount;
+    let resolved = 0;
+    let failures = 0;
+    const publish = (statusLabel: string, rateLimited = false, retryAfterMs: number | null = null) => {
+      setBatchProgress({
+        sourceId: source.id, targetSize: LISTENS_PER_BATCH, scannedInBatch: 0, importedInBatch: 0,
+        totalScanned: source.historyScannedCount, totalImported: source.historyImportedCount,
+        estimatedTotal: source.totalListensEstimate, historyImportComplete: source.historyImportComplete,
+        completed: source.historyImportComplete && remaining === 0,
+        enrichedInBatch: resolved, metadataRemaining: remaining, metadataRateLimited: rateLimited,
+        metadataRetryAfterMs: retryAfterMs, statusLabel,
+      });
+    };
+
+    try {
+      while (!stopImportRef.current && remaining > 0) {
+        publish("Analisando faixas da biblioteca…");
+        const response = await fetch("/api/sources/listenbrainz/enrich", { method: "POST" }).catch(() => null);
+        if (!response || response.status === 503) {
+          const delay = Math.min(300_000, 30_000 * 2 ** Math.min(failures, 4));
+          failures += 1;
+          const until = Date.now() + delay;
+          while (!stopImportRef.current && Date.now() < until) {
+            publish(`Catálogo temporariamente indisponível. Nova tentativa em ${Math.ceil((until - Date.now()) / 1_000)}s…`, false, delay);
+            await new Promise((resolve) => window.setTimeout(resolve, Math.min(1_000, Math.max(0, until - Date.now()))));
+          }
+          continue;
+        }
+        const json = await readApiResponse<EnrichmentResult>(response);
+        if (!response.ok || !json.ok || !json.data) throw new Error(json.error ?? "Não foi possível atualizar o catálogo.");
+        failures = 0;
+        remaining = json.data.remaining;
+        resolved += json.data.resolved;
+        publish("Lote de catálogo processado.", json.data.rateLimited, json.data.retryAfterMs);
+        const delay = json.data.retryAfterMs ?? (json.data.linked === 0 && remaining > 0 ? 30_000 : 350);
+        const until = Date.now() + delay;
+        while (!stopImportRef.current && Date.now() < until) {
+          if (delay > 1_000) publish(`Catálogo temporariamente indisponível. Nova tentativa em ${Math.ceil((until - Date.now()) / 1_000)}s…`, json.data.rateLimited, delay);
+          await new Promise((resolve) => window.setTimeout(resolve, Math.min(1_000, Math.max(0, until - Date.now()))));
+        }
+      }
+      if (!stopImportRef.current) publish("Análise do catálogo concluída.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Não foi possível atualizar o catálogo.");
+    } finally {
+      setImportingSourceId(null);
+      setPauseRequested(false);
+      await loadSources();
+    }
+  }
 
   async function requestImportPause(sourceId: string) {
     stopImportRef.current = true;
@@ -554,7 +634,8 @@ export default function SourcesPage() {
                 const scanned = progress?.totalScanned ?? source.historyScannedCount;
                 const imported = progress?.totalImported ?? source.historyImportedCount;
                 const complete = progress?.completed ?? (source.historyImportComplete && source.metadataPendingCount === 0);
-                const percent = total && total > 0 ? Math.min(100, Math.round((scanned / total) * 100)) : null;
+                const historyComplete = source.historyImportComplete || Boolean(progress?.historyImportComplete);
+                const percent = historyComplete ? 100 : total && total > 0 ? Math.min(99, Math.floor((scanned / total) * 100)) : null;
                 const remaining = total && total > scanned ? total - scanned : 0;
                 const remainingBatches = remaining > 0 ? Math.ceil(remaining / LISTENS_PER_BATCH) : 0;
                 const batchPercent = progress ? Math.min(100, Math.round((progress.scannedInBatch / LISTENS_PER_BATCH) * 100)) : 0;
@@ -599,8 +680,8 @@ export default function SourcesPage() {
                           <div className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4 lg:max-w-sm">
                             <div className="flex items-center justify-between gap-3">
                               <div>
-                                <p className="text-sm font-semibold">Importação automática</p>
-                                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">Blocos fixos de {formatNumber(LISTENS_PER_BATCH)} escutas</p>
+                                <p className="text-sm font-semibold">{historyComplete ? "Enriquecimento do catálogo" : "Importação automática"}</p>
+                                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">{historyComplete ? "Histórico importado · catálogo em lotes" : `Blocos fixos de ${formatNumber(LISTENS_PER_BATCH)} escutas`}</p>
                               </div>
                               {importing && <span className="flex items-center gap-1.5 rounded-full bg-violet-500/15 px-2 py-1 text-[0.65rem] font-semibold uppercase tracking-wider text-violet-200"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-violet-300" />Ativa</span>}
                             </div>
@@ -613,7 +694,7 @@ export default function SourcesPage() {
                                   <div className={`rounded-lg border px-2 py-2 ${activeProgress.metadataRemaining === 0 ? "border-emerald-400/30 bg-emerald-500/10 text-emerald-200" : "border-[var(--border-subtle)] text-[var(--text-tertiary)]"}`}><Sparkles className="mx-auto mb-1" size={14} />Métricas</div>
                                 </div>
                                 <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                                  <span>{pauseRequested ? "Finalizando a etapa atual…" : activeProgress.metadataRateLimited ? "Aguardando o catálogo público…" : cataloguingOnly ? "Catalogando metadados encontrados…" : activeProgress.statusLabel}</span>
+                                  <span>{pauseRequested ? "Finalizando a etapa atual…" : activeProgress.statusLabel}</span>
                                   <span>{cataloguingOnly ? `${activeProgress.enrichedInBatch} faixas` : `${formatNumber(activeProgress.scannedInBatch)} / ${formatNumber(LISTENS_PER_BATCH)}`}</span>
                                 </div>
                                 <div className="mt-2 h-2 overflow-hidden rounded-full bg-[var(--bg-base)]">
@@ -624,7 +705,7 @@ export default function SourcesPage() {
                                     ? "A pausa será aplicada assim que esta página de mil escutas e seus metadados terminarem."
                                     : activeProgress.metadataRateLimited
                                       ? `O MusicBrainz limita consultas públicas para manter o serviço gratuito. O Odyssey aguarda cerca de ${Math.ceil((activeProgress.metadataRetryAfterMs ?? 3_000) / 1_000)} segundos e continua sozinho.`
-                                    : `O Odyssey importa as escutas e confirma metadados em seguida. ${activeProgress.enrichedInBatch} faixas verificadas neste bloco${activeProgress.metadataRemaining !== null ? ` · ${formatNumber(activeProgress.metadataRemaining)} aguardam` : ""}.`}
+                                    : `O Odyssey verifica o catálogo em pequenos lotes. ${activeProgress.enrichedInBatch} faixas confirmadas neste bloco${activeProgress.metadataRemaining !== null ? ` · ${formatNumber(activeProgress.metadataRemaining)} escutas ainda sem análise` : ""}.`}
                                 </p>
                                 <button type="button" onClick={() => void requestImportPause(source.id)} disabled={pauseRequested} className="mt-4 inline-flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-[var(--border-default)] px-4 text-sm font-semibold text-[var(--text-primary)] transition hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-60">
                                   {pauseRequested ? <Loader2 className="animate-spin" size={15} /> : null}
@@ -635,7 +716,7 @@ export default function SourcesPage() {
                               <>
                                 <p className="mt-5 text-sm leading-relaxed text-[var(--text-secondary)]">
                                   {autopilotPaused
-                                    ? "O piloto foi pausado com segurança. Nenhuma escuta será repetida ao retomar."
+                                    ? historyComplete ? "O histórico já foi importado. Retome para continuar a identificar as faixas pendentes." : "O piloto foi pausado com segurança. Nenhuma escuta será repetida ao retomar."
                                     : remainingBatches > 0
                                       ? `Faltam cerca de ${remainingBatches} blocos. Ao voltar a esta página, o Odyssey retoma do ponto salvo.`
                                       : "O fim do histórico será identificado automaticamente."}
@@ -648,9 +729,20 @@ export default function SourcesPage() {
                                 >
                                   <ChevronRight size={16} /> {autopilotPaused ? "Retomar piloto automático" : "Continuar importação agora"}
                                 </button>
+                                {source.metadataPendingCount > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void startCatalogueEnrichment(source)}
+                                    disabled={importingSourceId !== null}
+                                    className="mt-3 inline-flex min-h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-cyan-400/30 px-4 text-sm font-semibold text-cyan-200 transition hover:bg-cyan-400/10 disabled:cursor-not-allowed disabled:opacity-60"
+                                  >
+                                    <Sparkles size={16} /> Enriquecer catálogo agora
+                                  </button>
+                                )}
+                                {source.metadataPendingCount > 0 && <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">{formatNumber(source.metadataPendingCount)} escutas aguardam análise; faixas repetidas são tratadas juntas.</p>}
                                 <p className="mt-3 flex items-start gap-1.5 text-xs leading-relaxed text-[var(--text-tertiary)]">
                                   <Clock3 className="mt-0.5 shrink-0" size={13} />
-                                  Você pode sair. O progresso fica salvo e o piloto retoma automaticamente quando você voltar ao Odyssey.
+                                  {autopilotPaused ? "O progresso fica salvo. Retome quando quiser continuar." : "O progresso fica salvo e o piloto retoma quando você voltar a esta página."}
                                 </p>
                                 {source.lastError && <p className="mt-3 rounded-lg border border-amber-500/20 bg-amber-500/5 px-3 py-2 text-xs leading-relaxed text-amber-100">Última pausa: {source.lastError.includes("Unexpected token") ? "O ListenBrainz retornou uma página de verificação temporária. Tente retomar quando o serviço estiver disponível." : source.lastError}</p>}
                               </>
@@ -663,7 +755,9 @@ export default function SourcesPage() {
                       <div className="border-t border-[var(--border-subtle)] bg-emerald-500/5 px-5 py-3 text-sm text-emerald-300 sm:px-6">
                         {complete
                           ? "Histórico concluído. Suas métricas já podem usar todas as escutas encontradas."
-                          : `${formatNumber(progress.scannedInBatch)} escutas verificadas no último bloco. A retomada automática está pronta quando você decidir continuar.`}
+                          : progress.scannedInBatch === 0 && progress.metadataRemaining !== null
+                            ? `${formatNumber(progress.enrichedInBatch)} faixas confirmadas nesta etapa. O catálogo pode ser retomado quando quiser.`
+                            : `${formatNumber(progress.scannedInBatch)} escutas verificadas no último bloco. Você pode continuar quando quiser.`}
                       </div>
                     )}
                   </article>

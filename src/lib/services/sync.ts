@@ -21,6 +21,7 @@
 // =============================================================================
 
 import prisma from "@/lib/prisma";
+import { getListeningEvents } from "@/lib/services/listening-events";
 import {
   getTopTracks,
   getTopArtists,
@@ -793,11 +794,7 @@ export async function buildDashboardData(
 
 async function buildListenBrainzDashboardData(userId: string): Promise<DashboardData> {
   const [events, importState, sources] = await Promise.all([
-    prisma.listenBrainzListen.findMany({
-      where: { userId },
-      orderBy: { listenedAt: "desc" },
-      include: { musicMetadata: true },
-    }),
+    getListeningEvents(userId),
     prisma.listenBrainzSource.aggregate({
       where: { userId },
       _max: { lastImportedAt: true },
@@ -899,7 +896,7 @@ async function buildListenBrainzDashboardData(userId: string): Promise<Dashboard
     listenBrainzProcessedRate: importState._sum.totalListensEstimate
       ? Math.min(1, (importState._sum.historyScannedCount ?? 0) / importState._sum.totalListensEstimate)
       : null,
-    historyImportComplete: sources.length > 0 && sources.every((source) => source.historyImportComplete) && metadataPendingTracks === 0,
+    historyImportComplete: sources.length > 0 && sources.every((source) => source.historyImportComplete),
   };
   return { stats: { totalEpicListeningTimeMs: totalEpicMs, totalEpicTracksPlayed: totalEpicPlays, longestEpicSessionMs: Math.max(0, ...timeline.map((day) => day.epicMinutes * 60_000)), favoriteEpicArtist: topArtists[0]?.name ?? null, averageEpicTrackLengthMs: knownDurationEvents.length ? knownDurationEvents.reduce((sum, event) => sum + durationOf(event), 0) / knownDurationEvents.length : 0, epicCompletionRate: 0, lastSyncedAt: importState._max.lastImportedAt?.toISOString() ?? null, totalListens: events.length, knownDurationPlays: knownDurationEvents.length }, insights, topEpicTracks, topArtists, recentEpicTracks: topEpicTracks.slice(0, 5), timeline, currentlyPlaying: null, dataSource: "listenbrainz" };
 }

@@ -136,11 +136,14 @@ export async function POST(request: NextRequest) {
     }
 
     if (source.historyImportComplete) {
-      const enrichment = await enrichPendingMusicMetadata(session.user.id, 8).catch((error) => {
+      const enrichment = await enrichPendingMusicMetadata(session.user.id, 20).catch((error) => {
         console.error("[ListenBrainz final enrichment]", error);
         return null;
       });
-      const metadataPending = enrichment?.remaining ?? 0;
+      if (!enrichment) {
+        return NextResponse.json({ ok: false, error: "Não foi possível atualizar o catálogo agora. O progresso está salvo; vamos tentar novamente.", retryable: true, retryAfterMs: 30_000 }, { status: 503 });
+      }
+      const metadataPending = enrichment.remaining;
       if (metadataPending === 0) {
         await prisma.listenBrainzSource.update({
           where: { id: source.id },
@@ -158,6 +161,7 @@ export async function POST(request: NextRequest) {
           totalImported: source.historyImportedCount,
           totalScanned: source.historyScannedCount,
           estimatedTotal: source.totalListensEstimate,
+          historyImportComplete: true,
           enrichment,
         },
       });
@@ -197,10 +201,13 @@ export async function POST(request: NextRequest) {
     // Import is the primary journey. A small metadata batch follows each page
     // automatically, so longer histories improve progressively with no second
     // action or a large request that could time out on Vercel.
-    const enrichment = await enrichPendingMusicMetadata(session.user.id, 3).catch((error) => {
+    const enrichment = await enrichPendingMusicMetadata(session.user.id, 12).catch((error) => {
       console.error("[ListenBrainz import enrichment]", error);
       return null;
     });
+    if (!enrichment) {
+      return NextResponse.json({ ok: false, error: "As escutas foram salvas, mas o catálogo está temporariamente indisponível. Vamos tentar novamente.", retryable: true, retryAfterMs: 30_000 }, { status: 503 });
+    }
     const hasMore = !updated.historyImportComplete || (enrichment?.remaining ?? 0) > 0;
     if (!hasMore) {
       await prisma.listenBrainzSource.update({
@@ -219,6 +226,7 @@ export async function POST(request: NextRequest) {
         totalImported: updated.historyImportedCount,
         totalScanned: updated.historyScannedCount,
         estimatedTotal: updated.totalListensEstimate,
+        historyImportComplete: updated.historyImportComplete,
         enrichment,
       },
     });

@@ -11,6 +11,11 @@ export async function POST() {
     return NextResponse.json({ ok: false, error: "Faça login para enriquecer sua biblioteca." }, { status: 401 });
   }
 
-  const data = await enrichPendingMusicMetadata(session.user.id, 8);
-  return NextResponse.json({ ok: true, data });
+  try {
+    const data = await enrichPendingMusicMetadata(session.user.id, 20);
+    return NextResponse.json({ ok: true, data });
+  } catch (error) {
+    console.error("[ListenBrainz enrichment]", error);
+    return NextResponse.json({ ok: false, error: "O catálogo está temporariamente indisponível. Tente novamente em instantes." }, { status: 503 });
+  }
 }

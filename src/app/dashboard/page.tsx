@@ -124,23 +124,23 @@ function StatCard({
     <motion.div
       variants={fadeUp}
       custom={index}
-      className={`glass-card min-h-[184px] overflow-hidden p-5 flex flex-col gap-3 cursor-default ${glow[accent]}`}
+      className={`glass-card flex min-h-[164px] min-w-0 flex-col gap-3 p-4 sm:min-h-[184px] sm:p-5 ${glow[accent]}`}
     >
       <div
         className={`w-9 h-9 rounded-xl flex items-center justify-center bg-gradient-to-br ${iconStyle[accent]} border border-white/5`}
       >
         {icon}
       </div>
-      <p className="text-xs text-[var(--text-secondary)] tracking-wider uppercase font-medium leading-none">
+      <p className="text-xs font-medium uppercase leading-snug tracking-wide text-[var(--text-secondary)]">
         {label}
       </p>
-      <div className="mt-auto">
-        <div className={valueKind === "artist" ? "" : "flex items-baseline gap-1.5"}>
+      <div className="mt-auto min-w-0">
+        <div className={valueKind === "artist" ? "min-w-0" : "flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-1"}>
           <span
             title={valueKind === "artist" ? value : undefined}
             className={valueKind === "artist"
-              ? "block max-w-full break-words font-display text-xl font-bold leading-[1.04] text-[var(--text-primary)] sm:text-2xl"
-              : "font-stat text-3xl font-bold text-[var(--text-primary)] leading-none tabular-nums"}
+              ? "block max-w-full break-words font-display text-lg font-bold leading-tight text-[var(--text-primary)] [overflow-wrap:anywhere] sm:text-xl"
+              : "min-w-0 break-words font-stat text-2xl font-bold leading-tight tabular-nums text-[var(--text-primary)] [overflow-wrap:anywhere] sm:text-3xl"}
           >
             {value}
           </span>
@@ -150,7 +150,7 @@ function StatCard({
             </span>
           )}
         </div>
-        {detail && <p className="mt-2 text-xs text-[var(--text-secondary)]">{detail}</p>}
+        {detail && <p className="mt-2 break-words text-xs leading-relaxed text-[var(--text-secondary)] [overflow-wrap:anywhere]">{detail}</p>}
       </div>
     </motion.div>
   );
@@ -179,13 +179,13 @@ function EpicityPanel({ insights }: { insights: LibraryInsights }) {
       animate="visible"
       className="glass-card overflow-hidden border-[var(--border-accent)]"
     >
-      <div className="grid gap-6 p-5 sm:p-6 lg:grid-cols-[1.15fr_1fr] lg:items-center">
-        <div>
+      <div className="grid gap-7 p-5 sm:p-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:items-center lg:gap-10">
+        <div className="min-w-0">
           <div className="flex items-center gap-2 text-[var(--text-accent)]">
             <Sparkles size={17} />
             <p className="text-xs font-semibold uppercase tracking-[0.16em]">Perfil épico</p>
           </div>
-          <h2 className="mt-3 font-display text-2xl font-bold text-[var(--text-primary)]">
+          <h2 className="mt-3 max-w-2xl text-balance font-display text-xl font-bold leading-snug text-[var(--text-primary)] sm:text-2xl">
             {insights.epicUniqueTracks > 0
               ? `${insights.epicUniqueTracks.toLocaleString("pt-BR")} faixas atravessam a marca de 8 minutos.`
               : "Sua biblioteca está sendo mapeada para encontrar faixas épicas."}
@@ -196,9 +196,9 @@ function EpicityPanel({ insights }: { insights: LibraryInsights }) {
               : "O ListenBrainz ainda não forneceu duração para suas escutas importadas. A classificação aparecerá assim que esses dados existirem."}
           </p>
           {insights.longestEpic && (
-            <div className="mt-4 inline-flex max-w-full items-center gap-2 rounded-xl border border-amber-400/20 bg-amber-400/5 px-3 py-2 text-sm">
+            <div className="mt-4 inline-flex max-w-full items-start gap-2 rounded-xl border border-amber-400/20 bg-amber-400/5 px-3 py-2 text-sm">
               <Trophy size={15} className="shrink-0 text-amber-400" />
-              <span className="min-w-0 truncate text-[var(--text-secondary)]">Mais longa: <strong className="text-[var(--text-primary)]">{insights.longestEpic.title}</strong> · {insights.longestEpic.durationFormatted}</span>
+              <span className="min-w-0 break-words leading-snug text-[var(--text-secondary)] [overflow-wrap:anywhere]">Mais longa: <strong className="text-[var(--text-primary)]">{insights.longestEpic.title}</strong> · {insights.longestEpic.durationFormatted}</span>
             </div>
           )}
           {insights.firstListenAt && insights.latestListenAt && (
@@ -207,11 +207,11 @@ function EpicityPanel({ insights }: { insights: LibraryInsights }) {
             </p>
           )}
         </div>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-2">
+        <div className="grid min-w-0 grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-2">
           <MetricMini icon={<LibraryBig size={15} />} label="Faixas únicas" value={insights.uniqueTracks.toLocaleString("pt-BR")} />
           <MetricMini icon={<Album size={15} />} label="Álbuns" value={insights.uniqueAlbums.toLocaleString("pt-BR")} />
           <MetricMini icon={<CalendarDays size={15} />} label="Dias ativos" value={insights.activeDays.toLocaleString("pt-BR")} />
-          <MetricMini icon={<CheckCircle2 size={15} />} label="Cobertura de duração" value={`${durationCoverage}%`} />
+          <MetricMini icon={<CheckCircle2 size={15} />} label="Cobertura de duração" value={durationCoverage} />
         </div>
       </div>
       <div className="border-t border-[var(--border-subtle)] bg-violet-500/5 px-5 py-3 text-xs text-[var(--text-secondary)] sm:px-6">
@@ -234,22 +234,22 @@ function LibrarySnapshot({ insights }: { insights: LibraryInsights }) {
 
   return (
     <section className="glass-card p-5 sm:p-6">
-      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
-        <div>
+      <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end lg:gap-8">
+        <div className="min-w-0">
           <div className="flex items-center gap-2 text-[var(--text-accent)]"><Database size={17} /><p className="text-xs font-semibold uppercase tracking-[0.16em]">Mapa dos dados importados</p></div>
           <h2 className="mt-2 font-display text-xl font-bold">Detalhes que a sua biblioteca já revela</h2>
         </div>
-        {insights.topAlbum && <p className="max-w-sm text-xs leading-relaxed text-[var(--text-secondary)]">Álbum mais ouvido: <strong className="text-[var(--text-primary)]">{insights.topAlbum.name}</strong> · {insights.topAlbum.artist} · {insights.topAlbum.listens.toLocaleString("pt-BR")} escutas</p>}
+        {insights.topAlbum && <p className="max-w-md break-words text-xs leading-relaxed text-[var(--text-secondary)] [overflow-wrap:anywhere] lg:text-right">Álbum mais ouvido: <strong className="text-[var(--text-primary)]">{insights.topAlbum.name}</strong> · {insights.topAlbum.artist} · {insights.topAlbum.listens.toLocaleString("pt-BR")} escutas</p>}
       </div>
-      <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        {facts.map((fact) => <div key={fact.label} className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4"><p className="text-[0.65rem] font-medium uppercase tracking-wide text-[var(--text-tertiary)]">{fact.label}</p><p className="mt-2 font-stat text-lg font-bold text-[var(--text-primary)]">{fact.value}</p><p className="mt-1 text-xs text-[var(--text-secondary)]">{fact.detail}</p></div>)}
+      <div className="mt-6 grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-5">
+        {facts.map((fact) => <div key={fact.label} className="min-w-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-4"><p className="text-[0.65rem] font-medium uppercase leading-snug tracking-wide text-[var(--text-secondary)]">{fact.label}</p><p className="mt-3 break-words font-stat text-base font-bold leading-snug tabular-nums text-[var(--text-primary)] [overflow-wrap:anywhere] sm:text-lg">{fact.value}</p><p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">{fact.detail}</p></div>)}
       </div>
     </section>
   );
 }
 
 function ListenBrainzProgressCard({ insights }: { insights: LibraryInsights }) {
-  const percent = insights.listenBrainzProcessedRate === null ? null : Math.round(insights.listenBrainzProcessedRate * 100);
+  const percent = insights.historyImportComplete ? 100 : insights.listenBrainzProcessedRate === null ? null : Math.min(99, Math.floor(insights.listenBrainzProcessedRate * 100));
   const enrichedPercent = Math.round(insights.metadataResolvedRate * 100);
   const total = insights.totalListenEstimate;
 
@@ -279,13 +279,13 @@ function ListenBrainzProgressCard({ insights }: { insights: LibraryInsights }) {
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-400/20 bg-cyan-400/5 text-cyan-300"><Database size={17} /></div>
           <div>
             <div className="flex flex-wrap items-center gap-2"><p className="text-sm font-semibold">Catálogo MusicBrainz</p><span className="rounded-full bg-cyan-400/10 px-2 py-1 text-[0.58rem] font-semibold uppercase tracking-wide text-cyan-200">Automático</span></div>
-            <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">{insights.metadataResolvedTracks.toLocaleString("pt-BR")} faixas únicas confirmadas. {insights.metadataPendingTracks > 0 ? `${insights.metadataPendingTracks.toLocaleString("pt-BR")} aguardam e acompanham os próximos blocos.` : "Catálogo atualizado."}</p>
+            <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">{insights.metadataResolvedTracks.toLocaleString("pt-BR")} faixas únicas confirmadas. {insights.metadataPendingTracks > 0 ? `${insights.metadataPendingTracks.toLocaleString("pt-BR")} aguardam análise; retome o processamento para continuar.` : "Análise concluída; algumas faixas podem não ter correspondência."}</p>
           </div>
         </div>
         <div>
-          <div className="flex justify-between text-xs text-[var(--text-secondary)]"><span>Cobertura enriquecida</span><span>{enrichedPercent}%</span></div>
+          <div className="flex justify-between text-xs text-[var(--text-secondary)]"><span>Escutas com metadados confirmados</span><span>{enrichedPercent}%</span></div>
           <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--bg-elevated)]"><div className="h-full rounded-full bg-gradient-to-r from-cyan-500 via-sky-400 to-violet-400 transition-[width] duration-700" style={{ width: `${enrichedPercent}%` }} /></div>
-          {!insights.historyImportComplete && <Link href="/sources" className="mt-3 inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-cyan-200 transition hover:text-cyan-100"><Sparkles size={13} /> Continuar importação e enriquecimento <ChevronRight size={13} /></Link>}
+          {(!insights.historyImportComplete || insights.metadataPendingTracks > 0) && <Link href="/sources" className="mt-3 inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-cyan-200 transition hover:text-cyan-100"><Sparkles size={13} /> {insights.historyImportComplete ? "Continuar enriquecimento" : "Continuar importação e enriquecimento"} <ChevronRight size={13} /></Link>}
         </div>
       </div>
       <div className="border-t border-[var(--border-subtle)] bg-violet-500/5 px-5 py-3 text-xs text-[var(--text-secondary)] sm:px-6">O progresso usa escutas verificadas no histórico público. O catálogo acompanha a importação, respeita o limite público do MusicBrainz e pode ser pausado sem perder resultados.</div>
@@ -295,9 +295,9 @@ function ListenBrainzProgressCard({ insights }: { insights: LibraryInsights }) {
 
 function MetricMini({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
   return (
-    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-      <div className="flex items-center gap-1.5 text-[var(--text-accent)]">{icon}<span className="text-[0.63rem] font-medium uppercase tracking-wide text-[var(--text-tertiary)]">{label}</span></div>
-      <p className="mt-2 font-stat text-xl font-bold text-[var(--text-primary)]">{value}</p>
+    <div className="min-w-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 sm:p-4">
+      <div className="flex items-start gap-2 text-[var(--text-accent)]"><span className="shrink-0">{icon}</span><span className="text-[0.65rem] font-medium uppercase leading-snug tracking-wide text-[var(--text-secondary)]">{label}</span></div>
+      <p className="mt-3 break-words font-stat text-lg font-bold leading-tight tabular-nums text-[var(--text-primary)] [overflow-wrap:anywhere] sm:text-xl">{value}</p>
     </div>
   );
 }
@@ -906,7 +906,8 @@ export default function DashboardPage() {
           {
             icon: <CheckCircle2 size={16} />,
             label: "Com duração",
-            value: `${stats.knownDurationPlays ?? 0}/${insights?.processedListens ?? stats.totalListens ?? 0}`,
+            value: (stats.knownDurationPlays ?? 0).toLocaleString("pt-BR"),
+            detail: `de ${(stats.totalListens ?? 0).toLocaleString("pt-BR")} escutas salvas`,
             accent: "purple" as const,
           },
         ]
@@ -1095,7 +1096,7 @@ export default function DashboardPage() {
             variants={stagger}
             initial="hidden"
             animate="visible"
-            className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4"
+            className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3 sm:gap-4"
           >
             {isLoading || !statCards
               ? Array.from({ length: 6 }).map((_, i) => (
