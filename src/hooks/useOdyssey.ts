@@ -107,6 +107,8 @@ export function useLibraryExplorer(params: {
   scope: LibraryTrackScope;
   sort: LibraryTrackSort;
   page: number;
+  filters?: import("@/types").LibraryFilters;
+  enabled?: boolean;
 }) {
   const search = new URLSearchParams({
     q: params.query,
@@ -114,8 +116,11 @@ export function useLibraryExplorer(params: {
     sort: params.sort,
     page: String(params.page),
   });
+  if (params.filters) {
+    for (const [key, value] of Object.entries(params.filters)) if (value.trim()) search.set(key, value.trim());
+  }
   return useSWR<LibraryPage>(
-    `/api/library?${search.toString()}`,
+    params.enabled === false ? null : `/api/library?${search.toString()}`,
     fetcher<LibraryPage>,
     { revalidateOnFocus: false, keepPreviousData: true, dedupingInterval: 20_000 },
   );

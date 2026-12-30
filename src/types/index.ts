@@ -406,8 +406,18 @@ export interface LibraryInsights {
 export type TimelineFilter = "week" | "month" | "year";
 
 /** Filters supported by the full ListenBrainz library explorer. */
-export type LibraryTrackScope = "all" | "epic" | "duration" | "enriched" | "unmatched";
-export type LibraryTrackSort = "plays" | "recent" | "duration" | "title";
+export type LibraryTrackScope = "all" | "epic" | "duration" | "enriched" | "unmatched" | "missing_duration" | "missing_mbid" | "missing_cover" | "missing_date" | "missing_tags";
+export type LibraryTrackSort = "plays" | "least_played" | "recent" | "oldest" | "duration" | "shortest" | "title" | "artist";
+
+export interface LibraryFilters {
+  artist: string;
+  album: string;
+  from: string;
+  to: string;
+  minMinutes: string;
+  maxMinutes: string;
+  minPlays: string;
+}
 
 /** A paginated, aggregated recording from the imported ListenBrainz history. */
 export interface LibraryTrack {
@@ -477,6 +487,11 @@ export interface LibraryPage {
     duration: number;
     enriched: number;
     unmatched: number;
+    missing_duration: number;
+    missing_mbid: number;
+    missing_cover: number;
+    missing_date: number;
+    missing_tags: number;
   };
   quality: {
     verified: number;

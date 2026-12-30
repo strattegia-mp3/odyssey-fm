@@ -24,7 +24,21 @@ import {
 
 import { Header } from "@/components/ThemeLanguageToggle";
 import { useLibraryExplorer } from "@/hooks/useOdyssey";
-import type { LibraryTrackScope, LibraryTrackSort } from "@/types";
+import type { LibraryFilters, LibraryTrackScope, LibraryTrackSort } from "@/types";
+
+const emptyFilters: LibraryFilters = { artist: "", album: "", from: "", to: "", minMinutes: "", maxMinutes: "", minPlays: "" };
+const sortOptions = new Set<LibraryTrackSort>(["plays", "least_played", "recent", "oldest", "duration", "shortest", "title", "artist"]);
+
+function libraryUrl(query: string, scope: LibraryTrackScope, sort: LibraryTrackSort, page: number, filters: LibraryFilters) {
+  const params = new URLSearchParams();
+  if (query.trim()) params.set("q", query.trim());
+  if (scope !== "all") params.set("scope", scope);
+  if (sort !== "plays") params.set("sort", sort);
+  if (page > 1) params.set("page", String(page));
+  for (const [key, value] of Object.entries(filters)) if (value.trim()) params.set(key, value.trim());
+  const search = params.toString();
+  return search ? `/library?${search}` : "/library";
+}
 
 const scopes: Array<{ value: LibraryTrackScope; label: string }> = [
   { value: "all", label: "Todas" },
@@ -32,6 +46,11 @@ const scopes: Array<{ value: LibraryTrackScope; label: string }> = [
   { value: "duration", label: "Com duração" },
   { value: "enriched", label: "Enriquecidas" },
   { value: "unmatched", label: "Aguardando dados" },
+  { value: "missing_duration", label: "Sem duração" },
+  { value: "missing_mbid", label: "Sem identificação" },
+  { value: "missing_cover", label: "Sem link de capa" },
+  { value: "missing_date", label: "Sem data" },
+  { value: "missing_tags", label: "Sem tags" },
 ];
 
 function relativeDate(iso: string) {
@@ -50,8 +69,33 @@ export default function LibraryPage() {
   const [scope, setScope] = useState<LibraryTrackScope>("all");
   const [sort, setSort] = useState<LibraryTrackSort>("plays");
   const [page, setPage] = useState(1);
+  const [filters, setFilters] = useState<LibraryFilters>(emptyFilters);
+  const [draft, setDraft] = useState<LibraryFilters>(emptyFilters);
+  const [filterError, setFilterError] = useState("");
+  const [ready, setReady] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const { data, error, isLoading, isValidating, mutate } = useLibraryExplorer({ query: searchQuery, scope, sort, page });
+  const { data, error, isLoading, isValidating, mutate } = useLibraryExplorer({ query: searchQuery, scope, sort, page, filters, enabled: status === "authenticated" && ready });
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const nextQuery = (params.get("q") ?? "").slice(0, 120);
+    const nextScope = params.get("scope") as LibraryTrackScope | null;
+    const nextSort = params.get("sort") as LibraryTrackSort | null;
+    const nextPage = Number(params.get("page"));
+    const nextFilters = { ...emptyFilters };
+    for (const key of Object.keys(nextFilters) as Array<keyof LibraryFilters>) nextFilters[key] = (params.get(key) ?? "").slice(0, 120);
+    // Restore browser URL state after hydration; the server cannot read the client URL here.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setQuery(nextQuery); setSearchQuery(nextQuery);
+    if (nextScope && scopes.some((item) => item.value === nextScope)) setScope(nextScope);
+    if (nextSort && sortOptions.has(nextSort)) setSort(nextSort);
+    if (Number.isSafeInteger(nextPage) && nextPage > 0) setPage(nextPage);
+    setDraft(nextFilters); setFilters(nextFilters); setReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (ready) window.history.replaceState(window.history.state, "", libraryUrl(query, scope, sort, page, filters));
+  }, [ready, query, scope, sort, page, filters]);
 
   useEffect(() => {
     const timer = setTimeout(() => setSearchQuery(query), 300);
@@ -64,8 +108,17 @@ export default function LibraryPage() {
 
   const activeScope = useMemo(() => scopes.find((item) => item.value === scope), [scope]);
   const resetPage = (nextScope: LibraryTrackScope) => { setScope(nextScope); setPage(1); };
+  const activeFilters = Object.values(filters).filter(Boolean).length;
+  const changeDraft = (key: keyof LibraryFilters, value: string) => { setDraft((current) => ({ ...current, [key]: value })); setFilterError(""); };
+  const applyFilters = () => {
+    const numberValid = (value: string, max: number, integer = false) => !value || (/^\d+(?:\.\d+)?$/.test(value) && Number(value) <= max && (!integer || Number.isInteger(Number(value))));
+    if ((draft.from && draft.to && draft.from > draft.to) || !numberValid(draft.minMinutes, 10_080) || !numberValid(draft.maxMinutes, 10_080) || !numberValid(draft.minPlays, 10_000_000, true) || (draft.minMinutes && draft.maxMinutes && Number(draft.minMinutes) > Number(draft.maxMinutes))) {
+      setFilterError("Confira o período e os limites de duração e escutas."); return;
+    }
+    setFilters({ ...draft, artist: draft.artist.trim().slice(0, 120), album: draft.album.trim().slice(0, 120) }); setPage(1); setFilterError("");
+  };
 
-  if (status === "loading") return <main className="min-h-dvh bg-[var(--bg-base)]" />;
+  if (status === "loading" || !ready) return <main aria-label="Carregando biblioteca" className="min-h-dvh bg-[var(--bg-base)] px-4 py-20"><div className="mx-auto max-w-7xl"><LibrarySkeleton /></div></main>;
 
   return (
     <div className="min-h-dvh bg-[var(--bg-base)]">
@@ -84,7 +137,7 @@ export default function LibraryPage() {
             <div className="max-w-2xl">
               <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-[var(--text-accent)]"><LibraryIcon /> Biblioteca completa</p>
               <h1 className="mt-3 font-display text-3xl font-bold text-[var(--text-primary)] sm:text-4xl">Explore cada detalhe da sua <span className="text-gradient-gold">odisseia musical.</span></h1>
-              <p className="mt-3 text-sm leading-relaxed text-[var(--text-secondary)]">Uma visão pesquisável de todas as faixas únicas encontradas nas suas escutas importadas, inclusive registros ainda aguardando metadados.</p>
+              <p className="mt-3 text-sm leading-relaxed text-[var(--text-secondary)]">Explore os grupos de faixas encontrados nas suas escutas importadas, inclusive registros ainda aguardando metadados. Variações de nome ou lançamento podem aparecer separadas.</p>
             </div>
             <div className="flex flex-wrap gap-3">
               <Insight label="Faixas" value={data?.facets.all ?? "—"} icon={<Music2 size={15} />} />
@@ -93,11 +146,33 @@ export default function LibraryPage() {
             </div>
           </div>
           <div className="mt-6 grid gap-3 border-t border-white/5 pt-5 sm:grid-cols-3">
-            <QualityInsight label="Confirmadas" value={data?.quality.verified} detail="identidade validada" tone="cyan" />
+            <QualityInsight label="Alta confiança" value={data?.quality.verified} detail="correspondência automática" tone="cyan" />
             <QualityInsight label="Em análise" value={(data?.quality.pending ?? 0) + (data?.quality.review ?? 0)} detail="não entram como dado confirmado" tone="violet" />
             <QualityInsight label="Sem match seguro" value={data?.quality.unmatched} detail="histórico preservado sem inventar dados" tone="neutral" />
           </div>
         </section>
+
+        {data && <section aria-labelledby="coverage-title" className="mt-7 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 sm:p-6">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div><p className="text-xs font-semibold uppercase tracking-[0.14em] text-[var(--text-accent)]">Qualidade da coleção</p><h2 id="coverage-title" className="mt-2 font-display text-2xl font-bold text-[var(--text-primary)]">Cobertura dos metadados</h2><p className="mt-1 max-w-2xl text-sm leading-relaxed text-[var(--text-secondary)]">Veja o que já está disponível nas faixas importadas. Selecione um indicador para explorar o que falta.</p></div>
+            <p className="text-xs text-[var(--text-secondary)]">Base: {data.facets.all.toLocaleString("pt-BR")} faixas agrupadas{filters.from || filters.to ? " no período" : ""}</p>
+          </div>
+          <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+            {([
+              ["Duração", "missing_duration"], ["Identificação", "missing_mbid"], ["Link de capa", "missing_cover"], ["Data de lançamento", "missing_date"], ["Tags", "missing_tags"],
+            ] as const).map(([label, key]) => {
+              const total = data.facets.all;
+              const missing = data.facets[key];
+              const known = Math.max(0, total - missing);
+              const percent = total ? Math.round(known / total * 100) : 0;
+              return <button key={key} type="button" aria-pressed={scope === key} onClick={() => resetPage(key)} className={`min-w-0 rounded-xl border p-3 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${scope === key ? "border-violet-400/60 bg-violet-500/10" : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-violet-400/40"}`}>
+                <span className="block text-xs font-medium text-[var(--text-secondary)]">{label}</span><span className="mt-2 block font-stat text-xl font-bold text-[var(--text-primary)]">{total ? `${percent}%` : "—"}</span>
+                <span className="mt-1 block text-xs leading-relaxed text-[var(--text-secondary)]">{known.toLocaleString("pt-BR")} de {total.toLocaleString("pt-BR")}</span><span className="mt-2 block text-xs font-medium text-[var(--text-accent)]">{missing.toLocaleString("pt-BR")} sem dados</span>
+              </button>;
+            })}
+          </div>
+          <p className="mt-4 text-xs leading-relaxed text-[var(--text-secondary)]">A cobertura considera o período selecionado, independentemente dos demais filtros. Um link de capa não garante que a imagem esteja disponível; dados ausentes não significam que a faixa não exista no MusicBrainz.</p>
+        </section>}
 
         <section className="mt-7 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 sm:p-5">
           <div className="flex flex-col gap-3 lg:flex-row">
@@ -107,30 +182,45 @@ export default function LibraryPage() {
               <input value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder="Buscar faixa, artista, álbum ou tag" className="h-12 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)] pl-10 pr-10 text-sm outline-none transition focus:border-[var(--border-accent)] focus:ring-2 focus:ring-violet-500/15" />
               {query && <button type="button" onClick={() => { setQuery(""); setPage(1); }} aria-label="Limpar busca" className="absolute right-3 top-1/2 flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-[var(--text-tertiary)] hover:bg-white/5 hover:text-[var(--text-primary)]"><X size={15} /></button>}
             </label>
-            <label className="flex h-12 items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 text-xs text-[var(--text-secondary)]"><Filter size={15} /><span className="sr-only">Ordenar</span><select value={sort} onChange={(event) => { setSort(event.target.value as LibraryTrackSort); setPage(1); }} className="cursor-pointer bg-transparent pr-4 outline-none"><option value="plays">Mais ouvidas</option><option value="recent">Mais recentes</option><option value="duration">Maior duração</option><option value="title">A–Z</option></select></label>
+            <label className="flex h-12 items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 text-xs text-[var(--text-secondary)]"><Filter size={15} /><span className="sr-only">Ordenar</span><select value={sort} onChange={(event) => { setSort(event.target.value as LibraryTrackSort); setPage(1); }} className="cursor-pointer bg-transparent pr-4 outline-none"><option value="plays">Mais ouvidas</option><option value="least_played">Menos ouvidas</option><option value="recent">Última escuta: recente</option><option value="oldest">Última escuta: antiga</option><option value="duration">Maior duração</option><option value="shortest">Menor duração</option><option value="title">Faixa: A–Z</option><option value="artist">Artista: A–Z</option></select></label>
           </div>
           <div className="mt-4 flex gap-2 overflow-x-auto pb-1">
             {scopes.map((item) => {
               const count = data?.facets[item.value];
-              return <button key={item.value} type="button" onClick={() => resetPage(item.value)} className={`inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition ${scope === item.value ? "border-violet-400/50 bg-violet-500/15 text-violet-100" : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-accent)] hover:text-[var(--text-primary)]"}`}><span>{item.label}</span>{typeof count === "number" && <span className="font-stat text-[0.65rem] opacity-70">{count.toLocaleString("pt-BR")}</span>}</button>;
+              return <button key={item.value} type="button" aria-pressed={scope === item.value} onClick={() => resetPage(item.value)} className={`inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${scope === item.value ? "border-violet-400/50 bg-violet-500/15 text-violet-100" : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-accent)] hover:text-[var(--text-primary)]"}`}><span>{item.label}</span>{typeof count === "number" && <span className="font-stat text-[0.65rem] opacity-70">{count.toLocaleString("pt-BR")}</span>}</button>;
             })}
           </div>
+          <details className="group mt-4 border-t border-[var(--border-subtle)] pt-4">
+            <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-3 text-sm font-semibold text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"><span className="flex items-center gap-2"><Filter size={16} className="text-[var(--text-accent)]" /> Filtros avançados {activeFilters > 0 && <span className="rounded-full bg-violet-500/15 px-2 py-0.5 text-xs text-violet-200">{activeFilters} ativos</span>}</span><ChevronRight size={16} className="transition-transform group-open:rotate-90" /></summary>
+            <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <FilterInput label="Artista" value={draft.artist} onChange={(value) => changeDraft("artist", value)} placeholder="Nome do artista" />
+              <FilterInput label="Álbum" value={draft.album} onChange={(value) => changeDraft("album", value)} placeholder="Nome do álbum" />
+              <FilterInput label="Escutadas a partir de" type="date" value={draft.from} onChange={(value) => changeDraft("from", value)} />
+              <FilterInput label="Escutadas até" type="date" value={draft.to} onChange={(value) => changeDraft("to", value)} />
+              <FilterInput label="Duração mínima (min)" type="number" value={draft.minMinutes} onChange={(value) => changeDraft("minMinutes", value)} placeholder="Ex.: 8" step="0.1" />
+              <FilterInput label="Duração máxima (min)" type="number" value={draft.maxMinutes} onChange={(value) => changeDraft("maxMinutes", value)} placeholder="Ex.: 20" step="0.1" />
+              <FilterInput label="Mínimo de escutas" type="number" value={draft.minPlays} onChange={(value) => changeDraft("minPlays", value)} placeholder="Ex.: 10" step="1" />
+            </div>
+            <p className="mt-4 text-xs leading-relaxed text-[var(--text-secondary)]">O período considera a data das escutas em UTC; contagens e ordenação refletem somente esse período. Filtros de duração excluem faixas sem duração conhecida. O detalhe da faixa mostra todo o histórico importado.</p>
+            {filterError && <p role="alert" className="mt-3 text-sm text-red-300">{filterError}</p>}
+            <div className="mt-4 flex flex-wrap gap-3"><button type="button" onClick={applyFilters} className="min-h-10 rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400">Aplicar filtros</button><button type="button" onClick={() => { setDraft(emptyFilters); setFilters(emptyFilters); setPage(1); setFilterError(""); }} className="min-h-10 rounded-xl border border-[var(--border-default)] px-4 text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400">Limpar filtros</button></div>
+          </details>
         </section>
 
         <section className="mt-5">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2 px-1">
             <p className="text-sm text-[var(--text-secondary)]"><span className="font-semibold text-[var(--text-primary)]">{data?.total.toLocaleString("pt-BR") ?? "—"}</span> resultados em <span className="text-[var(--text-accent)]">{activeScope?.label.toLocaleLowerCase()}</span></p>
-            <p role="status" className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">{(isValidating || query !== searchQuery) ? <><Loader2 size={13} className="animate-spin" />Atualizando resultados…</> : "Dados agregados das escutas importadas"}</p>
+            <p role="status" className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">{(isValidating || query !== searchQuery) ? <><Loader2 size={13} className="animate-spin" />Atualizando resultados…</> : filters.from || filters.to ? "Escutas agrupadas no período selecionado" : "Dados agregados das escutas importadas"}</p>
           </div>
 
           {isLoading && !data ? <LibrarySkeleton /> : error ? (
             <div className="rounded-2xl border border-red-500/25 bg-red-500/5 p-8 text-center text-sm text-red-200">Não foi possível carregar a biblioteca. <button type="button" onClick={() => void mutate()} className="cursor-pointer font-semibold underline">Tentar novamente</button></div>
           ) : data?.items.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-[var(--border-default)] p-12 text-center"><Disc3 className="mx-auto text-[var(--text-tertiary)]" size={28} /><p className="mt-3 font-semibold text-[var(--text-primary)]">Nenhuma faixa encontrada</p><p className="mt-1 text-sm text-[var(--text-secondary)]">Ajuste sua busca ou seus filtros para explorar outro recorte.</p></div>
+            <div className="rounded-2xl border border-dashed border-[var(--border-default)] p-12 text-center"><Disc3 className="mx-auto text-[var(--text-tertiary)]" size={28} /><p className="mt-3 font-semibold text-[var(--text-primary)]">Nenhuma faixa encontrada</p><p className="mt-1 text-sm text-[var(--text-secondary)]">Ajuste sua busca ou seus filtros para explorar outro recorte.</p><button type="button" onClick={() => { setQuery(""); setSearchQuery(""); setScope("all"); setDraft(emptyFilters); setFilters(emptyFilters); setPage(1); setFilterError(""); }} className="mt-4 min-h-10 rounded-lg border border-[var(--border-default)] px-4 text-sm font-semibold text-[var(--text-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400">Limpar busca e filtros</button></div>
           ) : (
             <div className="overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)]">
               <div className="hidden grid-cols-[minmax(18rem,1.4fr)_minmax(10rem,0.8fr)_auto_auto_auto] gap-5 border-b border-[var(--border-subtle)] px-5 py-3 text-[0.65rem] font-semibold uppercase tracking-[0.12em] text-[var(--text-tertiary)] md:grid"><span>Faixa</span><span>Álbum e metadados</span><span>Duração</span><span>Escutas</span><span className="sr-only">Detalhes</span></div>
-              <div className="divide-y divide-[var(--border-subtle)]">{data?.items.map((track) => <LibraryRow key={track.key} track={track} />)}</div>
+              <div className="divide-y divide-[var(--border-subtle)]">{data?.items.map((track) => <LibraryRow key={track.key} track={track} returnTo={libraryUrl(query, scope, sort, page, filters)} />)}</div>
             </div>
           )}
         </section>
@@ -143,6 +233,10 @@ export default function LibraryPage() {
 
 function LibraryIcon() { return <Album size={15} />; }
 
+function FilterInput({ label, value, onChange, type = "text", placeholder, step }: { label: string; value: string; onChange: (value: string) => void; type?: "text" | "date" | "number"; placeholder?: string; step?: string }) {
+  return <label className="min-w-0 text-xs font-medium text-[var(--text-secondary)]"><span>{label}</span><input type={type} value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} min={type === "number" ? 0 : undefined} maxLength={type === "text" ? 120 : undefined} step={step} className="mt-2 h-11 w-full min-w-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--border-accent)] focus:ring-2 focus:ring-violet-500/20" /></label>;
+}
+
 function Insight({ label, value, icon }: { label: string; value: number | string; icon: React.ReactNode }) {
   return <div className="min-w-28 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)]/60 px-3 py-2.5"><p className="flex items-center gap-1.5 text-[0.65rem] uppercase tracking-wide text-[var(--text-tertiary)]">{icon}{label}</p><p className="mt-1 font-stat text-lg font-bold text-[var(--text-primary)]">{typeof value === "number" ? value.toLocaleString("pt-BR") : value}</p></div>;
 }
@@ -152,20 +246,19 @@ function QualityInsight({ label, value, detail, tone }: { label: string; value?:
   return <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)]/45 px-3 py-3"><p className="text-[0.67rem] font-semibold uppercase tracking-[0.12em] text-[var(--text-tertiary)]">{label}</p><p className={`mt-1 font-stat text-xl font-bold ${color}`}>{value?.toLocaleString("pt-BR") ?? "—"}</p><p className="mt-0.5 text-[0.68rem] text-[var(--text-tertiary)]">{detail}</p></div>;
 }
 
-function LibraryRow({ track }: { track: import("@/types").LibraryTrack }) {
+function LibraryRow({ track, returnTo }: { track: import("@/types").LibraryTrack; returnTo: string }) {
   const epic = (track.durationMs ?? 0) >= 8 * 60 * 1000;
   const params = new URLSearchParams();
   if (track.identity.musicMetadataId) params.set("metadataId", track.identity.musicMetadataId);
-  else {
-    params.set("track", track.identity.trackName);
-    params.set("artist", track.identity.artistName);
-    if (track.identity.releaseName) params.set("release", track.identity.releaseName);
-    if (track.identity.recordingMbid) params.set("recordingMbid", track.identity.recordingMbid);
-  }
+  params.set("track", track.identity.trackName);
+  params.set("artist", track.identity.artistName);
+  if (track.identity.releaseName) params.set("release", track.identity.releaseName);
+  if (track.identity.recordingMbid) params.set("recordingMbid", track.identity.recordingMbid);
+  params.set("returnTo", returnTo);
   return <article className="grid gap-4 px-4 py-4 transition-colors hover:bg-white/[0.025] sm:px-5 md:grid-cols-[minmax(18rem,1.4fr)_minmax(10rem,0.8fr)_auto_auto_auto] md:items-center md:gap-5">
     <div className="flex min-w-0 gap-3">
       <AlbumCover key={track.metadata.coverArtUrl ?? "missing"} url={track.metadata.coverArtUrl} />
-      <div className="min-w-0"><p title={track.title} className="break-words font-semibold leading-snug text-[var(--text-primary)] [overflow-wrap:anywhere]">{track.title}</p><p title={track.artist} className="mt-0.5 break-words text-sm text-[var(--text-secondary)] [overflow-wrap:anywhere]">{track.artist}</p><div className="mt-2 flex flex-wrap gap-1.5">{epic && <Badge tone="gold">Épica</Badge>}{track.metadata.quality === "verified" ? <Badge tone="cyan">Dados confirmados</Badge> : track.metadata.quality === "review" ? <Badge tone="neutral">Em revisão</Badge> : track.metadata.status === "pending" ? <Badge tone="neutral">Aguardando dados</Badge> : <Badge tone="neutral">Sem match seguro</Badge>}</div></div>
+      <div className="min-w-0"><p title={track.title} className="break-words font-semibold leading-snug text-[var(--text-primary)] [overflow-wrap:anywhere]">{track.title}</p><p title={track.artist} className="mt-0.5 break-words text-sm text-[var(--text-secondary)] [overflow-wrap:anywhere]">{track.artist}</p><div className="mt-2 flex flex-wrap gap-1.5">{epic && <Badge tone="gold">Épica</Badge>}{track.metadata.quality === "verified" ? <Badge tone="cyan">Alta confiança</Badge> : track.metadata.quality === "review" ? <Badge tone="neutral">Em revisão</Badge> : track.metadata.status === "pending" ? <Badge tone="neutral">Aguardando dados</Badge> : <Badge tone="neutral">Sem match seguro</Badge>}</div></div>
     </div>
     <div className="min-w-0"><p title={track.album ?? undefined} className="break-words text-sm text-[var(--text-secondary)] [overflow-wrap:anywhere]">{track.album ?? "Lançamento não informado"}</p><div className="mt-1 flex flex-wrap gap-1.5">{track.metadata.releaseDate && <span className="inline-flex items-center gap-1 text-[0.68rem] text-[var(--text-tertiary)]"><CalendarDays size={11} />{track.metadata.releaseDate.slice(0, 4)}</span>}{track.metadata.tags.slice(0, 2).map((tag) => <span key={tag} className="inline-flex items-center gap-1 rounded-md bg-violet-500/10 px-1.5 py-0.5 text-[0.65rem] text-violet-200"><Tag size={10} />{tag}</span>)}</div></div>
     <div className="flex items-center gap-2 text-sm text-[var(--text-secondary)]"><Clock3 size={14} className="text-[var(--text-tertiary)]" /><span className={epic ? "font-semibold text-amber-200" : ""}>{track.durationFormatted}</span></div>
