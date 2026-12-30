@@ -42,8 +42,9 @@ export async function GET(request: NextRequest): Promise<NextResponse<ApiResult<
   }
 
   try {
+    const hasOriginalIdentity = Boolean(trackName && artistName);
     const listenWhere = metadataId
-      ? { userId: session.user.id, musicMetadataId: metadataId }
+      ? { userId: session.user.id, musicMetadataId: metadataId, ...(hasOriginalIdentity ? { trackName, artistName, releaseName, recordingMbid } : {}) }
       : {
         userId: session.user.id,
         musicMetadataId: null,
@@ -135,7 +136,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<ApiResult<
     });
 
     const target = items.find((item) => metadataId
-      ? item.identity.musicMetadataId === metadataId
+      ? item.identity.musicMetadataId === metadataId && (!hasOriginalIdentity || (item.identity.trackName === trackName && item.identity.artistName === artistName && item.identity.releaseName === releaseName && item.identity.recordingMbid === recordingMbid))
       : item.identity.musicMetadataId === null
         && item.identity.trackName === trackName
         && item.identity.artistName === artistName

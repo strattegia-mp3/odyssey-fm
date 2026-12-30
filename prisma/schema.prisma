@@ -115,6 +115,7 @@ model User {
   syncLogs SyncLog[]
   listenBrainzSources ListenBrainzSource[]
   listenBrainzListens ListenBrainzListen[]
+  metadataCorrections MetadataCorrection[]
 
   @@index([spotifyId])
   @@index([lastFmUsername])
@@ -214,6 +215,24 @@ model MusicMetadata {
 
   @@index([status, updatedAt])
   @@index([status, qualityScore, updatedAt])
+}
+
+// Records user-scoped association changes without modifying the shared catalog
+// or the original ListenBrainz fields. The previous association enables undo.
+model MetadataCorrection {
+  id                 String   @id @default(cuid())
+  userId             String
+  trackName          String
+  artistName         String
+  releaseName        String?
+  recordingMbid      String?
+  previousMetadataId String?
+  newMetadataId      String
+  createdAt          DateTime @default(now())
+  revertedAt         DateTime?
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
 }
 
 enum MusicMetadataSource {

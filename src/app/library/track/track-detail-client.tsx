@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useSession } from "next-auth/react";
 import {
@@ -52,6 +52,8 @@ function relativeDate(value: string | null) {
 export function TrackDetailClient() {
   const router = useRouter();
   const search = useSearchParams();
+  const requestedReturn = search.get("returnTo") ?? "";
+  const returnTo = requestedReturn === "/library" || (requestedReturn.startsWith("/library?") && requestedReturn.length <= 2048) ? requestedReturn : "/library";
   const { status } = useSession();
   const { data, error, isLoading } = useLibraryTrackDetail(search);
 
@@ -64,7 +66,7 @@ export function TrackDetailClient() {
   return <div className="min-h-dvh bg-[var(--bg-base)]">
     <Header syncState={{ isSyncing: false, lastSyncedAt: null, error: null }} onSync={() => router.push("/sources")} syncLabel="Atualizar escutas" />
     <main className="mx-auto w-full max-w-7xl px-4 py-7 sm:px-6 sm:py-10 lg:py-12">
-      <Link href="/library" className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"><ArrowLeft size={16} /> Voltar à biblioteca</Link>
+      <Link href={returnTo} className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"><ArrowLeft size={16} /> Voltar à biblioteca</Link>
       {error || !data ? <DetailError error={error?.message} /> : <TrackDetail detail={data} />}
     </main>
   </div>;
@@ -84,7 +86,7 @@ function TrackDetail({ detail }: { detail: LibraryTrackDetail }) {
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             {epic.isEpic && <Pill tone="gold"><Sparkles size={13} /> Faixa épica</Pill>}
-            {track.metadata.quality === "verified" && <Pill tone="cyan"><BadgeCheck size={13} /> Dados confirmados</Pill>}
+            {track.metadata.quality === "verified" && <Pill tone="cyan"><BadgeCheck size={13} /> Correspondência de alta confiança</Pill>}
             {track.metadata.status === "pending" && <Pill tone="neutral">Metadados em análise</Pill>}
           </div>
           <p className="mt-4 text-xs font-semibold uppercase tracking-[0.15em] text-[var(--text-accent)]">Detalhe da faixa</p>
@@ -119,7 +121,14 @@ function TrackDetail({ detail }: { detail: LibraryTrackDetail }) {
       </div>
 
       <aside className="space-y-5">
-        <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5"><p className="flex items-center gap-2 font-display text-xl font-bold text-[var(--text-primary)]"><ShieldCheck size={19} className="text-cyan-300" /> Metadados</p><p className="mt-1 text-sm text-[var(--text-secondary)]">Dados públicos confirmados sem substituir o histórico original.</p><dl className="mt-5 divide-y divide-[var(--border-subtle)]"> <DetailItem icon={<Album size={15} />} label="Álbum" value={track.album ?? "Não informado"} /><DetailItem icon={<CalendarDays size={15} />} label="Lançamento" value={track.metadata.releaseDate ?? "Não informado"} /><DetailItem icon={<Clock3 size={15} />} label="Duração" value={track.durationFormatted} /><DetailItem icon={<Hash size={15} />} label="MusicBrainz" value={track.recordingMbid ? "Identificação vinculada" : "Ainda sem identificação"} /></dl>{track.metadata.tags.length > 0 && <div className="mt-5 border-t border-[var(--border-subtle)] pt-4"><p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.12em] text-[var(--text-tertiary)]"><Tag size={13} /> Tags MusicBrainz</p><div className="mt-3 flex flex-wrap gap-2">{track.metadata.tags.map((tag) => <span key={tag} className="rounded-full border border-violet-400/20 bg-violet-500/10 px-2.5 py-1 text-xs text-violet-100">{tag}</span>)}</div></div>}</section>
+        <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5">
+          <p className="font-display text-xl font-bold text-[var(--text-primary)]">Conferir identificação</p>
+          <p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">Compare a correspondência exibida com um dos registros originais importados do ListenBrainz.</p>
+          <dl className="mt-4 divide-y divide-[var(--border-subtle)]"><DetailItem icon={<Music2 size={15} />} label="Faixa original" value={track.identity.trackName} /><DetailItem icon={<Disc3 size={15} />} label="Artista original" value={track.identity.artistName} /><DetailItem icon={<Album size={15} />} label="Álbum original" value={track.identity.releaseName ?? "Não informado"} /></dl>
+          {track.recordingMbid && <a href={`https://musicbrainz.org/recording/${encodeURIComponent(track.recordingMbid)}`} target="_blank" rel="noopener noreferrer" className="mt-3 inline-flex rounded-lg text-sm font-semibold text-[var(--text-accent)] underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400">Consultar registro no MusicBrainz <span className="sr-only">(abre em nova aba)</span></a>}
+          <MetadataReview track={track} />
+        </section>
+        <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5"><p className="flex items-center gap-2 font-display text-xl font-bold text-[var(--text-primary)]"><ShieldCheck size={19} className="text-cyan-300" /> Metadados</p><p className="mt-1 text-sm text-[var(--text-secondary)]">Dados da fonte e correspondências públicas; o histórico original é preservado. A identificação automática não substitui uma revisão manual.</p><dl className="mt-5 divide-y divide-[var(--border-subtle)]"> <DetailItem icon={<Album size={15} />} label="Álbum" value={track.album ?? "Não informado"} /><DetailItem icon={<CalendarDays size={15} />} label="Lançamento" value={track.metadata.releaseDate ?? "Não informado"} /><DetailItem icon={<Clock3 size={15} />} label="Duração" value={track.durationFormatted} /><DetailItem icon={<Hash size={15} />} label="MusicBrainz" value={track.recordingMbid ? "Identificação vinculada" : "Ainda sem identificação"} /></dl>{track.metadata.tags.length > 0 && <div className="mt-5 border-t border-[var(--border-subtle)] pt-4"><p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.12em] text-[var(--text-tertiary)]"><Tag size={13} /> Tags MusicBrainz</p><div className="mt-3 flex flex-wrap gap-2">{track.metadata.tags.map((tag) => <span key={tag} className="rounded-full border border-violet-400/20 bg-violet-500/10 px-2.5 py-1 text-xs text-violet-100">{tag}</span>)}</div></div>}</section>
 
         <section className={`rounded-2xl border p-5 ${epic.isEpic ? "border-amber-400/25 bg-[linear-gradient(135deg,rgba(245,158,11,.11),rgba(124,58,237,.10))]" : "border-[var(--border-default)] bg-[var(--bg-surface)]"}`}><p className="flex items-center gap-2 font-display text-xl font-bold text-[var(--text-primary)]"><Crown size={19} className={epic.isEpic ? "text-amber-300" : "text-[var(--text-accent)]"} /> Contexto épico</p>{epic.isEpic ? <><p className="mt-3 text-sm leading-relaxed text-[var(--text-secondary)]">Com {track.durationFormatted}, esta faixa ultrapassa a marca de oito minutos e pertence ao núcleo épico da sua coleção.</p><div className="mt-5 grid grid-cols-2 gap-3"><MiniScore label="posição épica" value={epic.rank ? `#${epic.rank}` : "—"} /><MiniScore label="faixas épicas" value={epic.totalTracks.toLocaleString("pt-BR")} /></div></> : <><p className="mt-3 text-sm leading-relaxed text-[var(--text-secondary)]">A faixa ainda não cruza a marca de oito minutos usada pelo Odyssey para classificar uma escuta como épica.</p><div className="mt-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/55 p-3 text-sm text-[var(--text-secondary)]"><Sparkles size={15} className="mr-2 inline text-[var(--text-accent)]" />{epicShare} compõem a coleção épica disponível.</div></>}</section>
 
@@ -127,6 +136,49 @@ function TrackDetail({ detail }: { detail: LibraryTrackDetail }) {
       </aside>
     </section>
   </>;
+}
+
+type CorrectionCandidate = { id: string | null; title: string; artistName: string; albumName: string | null; durationMs: number | null; recordingMbid: string };
+function MetadataReview({ track }: { track: LibraryTrackDetail["track"] }) {
+  const [mbid, setMbid] = useState("");
+  const [candidate, setCandidate] = useState<CorrectionCandidate | null>(null);
+  const [correctionId, setCorrectionId] = useState<string | null>(null);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/library/correction", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "status", identity: track.identity }), signal: controller.signal })
+      .then((response) => { if (!response.ok) throw new Error("Não foi possível carregar o histórico de revisões."); return response.json(); })
+      .then((json) => { if (!controller.signal.aborted && json?.ok && json.data?.id) setCorrectionId(json.data.id); })
+      .catch(() => { if (!controller.signal.aborted) setMessage("Não foi possível carregar o histórico de revisões. Tente novamente mais tarde."); });
+    return () => controller.abort();
+  }, [track.identity]);
+
+  async function run(action: "preview" | "apply" | "undo") {
+    setBusy(true); setMessage("");
+    try {
+      const response = await fetch("/api/library/correction", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, identity: track.identity, recordingMbid: mbid.trim(), correctionId, expected: candidate }) });
+      const json = await response.json();
+      if (!response.ok || !json.ok) throw new Error(json.error || "Não foi possível concluir a revisão.");
+      if (action === "preview") setCandidate(json.data);
+      else if (action === "apply") { setCorrectionId(json.data.correctionId); setMessage(`${json.data.updated.toLocaleString("pt-BR")} escutas atualizadas. Você pode desfazer ou voltar à biblioteca para ver a associação.`); }
+      else { setCorrectionId(null); setCandidate(null); setMessage("Associação anterior restaurada. Volte à biblioteca para atualizar os dados."); }
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Não foi possível concluir a revisão."); }
+    finally { setBusy(false); }
+  }
+
+  return <div className="mt-5 border-t border-[var(--border-subtle)] pt-4">
+    <p className="text-sm font-semibold text-[var(--text-primary)]">Corrigir associação</p>
+    <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">Informe o ID da gravação no MusicBrainz. Confira a prévia antes de confirmar: a alteração afeta apenas suas escutas com estes dados originais.</p>
+    <a href={`https://musicbrainz.org/search?${new URLSearchParams({ query: `${track.identity.trackName} ${track.identity.artistName}`, type: "recording", method: "indexed" })}`} target="_blank" rel="noopener noreferrer" className="mt-2 inline-block text-xs font-semibold text-[var(--text-accent)] underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400">Buscar gravação no MusicBrainz <span className="sr-only">(abre em nova aba)</span></a>
+    <label htmlFor="correction-mbid" className="mt-3 block text-xs font-medium text-[var(--text-secondary)]">ID da gravação</label>
+    <input id="correction-mbid" value={mbid} disabled={busy || Boolean(correctionId)} onChange={(event) => { setMbid(event.target.value); setCandidate(null); }} placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" className="mt-1 h-11 w-full min-w-0 rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3 text-sm text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 disabled:opacity-60" />
+    {!candidate && !correctionId && <button type="button" disabled={busy || !mbid.trim()} onClick={() => void run("preview")} className="mt-3 min-h-10 rounded-lg border border-violet-400/40 px-3 text-sm font-semibold text-violet-200 disabled:opacity-50">{busy ? "Consultando…" : "Ver correspondência"}</button>}
+    {candidate && !correctionId && <div className="mt-3 rounded-xl border border-cyan-400/25 bg-cyan-400/5 p-3"><p className="text-xs font-semibold text-cyan-200">Confira antes de aplicar</p><p className="mt-2 break-words text-sm font-semibold text-[var(--text-primary)]">{candidate.title}</p><p className="text-sm text-[var(--text-secondary)]">{candidate.artistName} · {candidate.albumName ?? "Álbum não informado"} · {formatDuration(candidate.durationMs)}</p><button type="button" disabled={busy} onClick={() => void run("apply")} className="mt-3 min-h-10 rounded-lg bg-violet-600 px-3 text-sm font-semibold text-white disabled:opacity-50">{busy ? "Salvando…" : "Confirmar associação"}</button></div>}
+    {correctionId && <button type="button" disabled={busy} onClick={() => void run("undo")} className="mt-3 min-h-10 rounded-lg border border-[var(--border-default)] px-3 text-sm font-semibold text-[var(--text-primary)] disabled:opacity-50">Desfazer alteração</button>}
+    {message && <p role="status" className="mt-3 text-xs leading-relaxed text-[var(--text-secondary)]">{message}</p>}
+  </div>;
 }
 
 function AlbumArtwork({ track, initial, large = false }: { track: LibraryTrackDetail["track"]; initial: string; large?: boolean }) {
