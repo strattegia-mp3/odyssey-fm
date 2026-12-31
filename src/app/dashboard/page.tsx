@@ -37,6 +37,7 @@ import {
 
 import { Header } from "@/components/ThemeLanguageToggle";
 import { SyncProgressBanner } from "@/components/dashboard/SyncProgressBanner";
+import { PersonalNews } from "@/components/dashboard/PersonalNews";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { useDashboard, useNowPlaying, useSync } from "@/hooks/useOdyssey";
 import type {
@@ -1082,6 +1083,8 @@ export default function DashboardPage() {
               </motion.div>
             )}
           </motion.div>
+
+          {isListenBrainzSource && dashboard && session?.user?.id && <div className="mb-10"><PersonalNews key={session.user.id} userId={session.user.id} dashboard={dashboard} /></div>}
 
           {isListenBrainzSource && insights && (
             <div className="mt-10 mb-12 space-y-6">
