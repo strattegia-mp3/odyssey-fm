@@ -1,6 +1,8 @@
 import "server-only";
 
 import prisma from "@/lib/prisma";
+import { getListeningEvents } from "@/lib/services/listening-events";
+import { buildListeningDiscoveries } from "@/lib/services/listening-discoveries";
 import type { ListeningReport, ListeningReportPeriod } from "@/types";
 
 const EPIC_DURATION_MS = 8 * 60 * 1000;
@@ -50,21 +52,11 @@ function daysBetween(start: Date, end: Date) {
 }
 
 export async function buildListeningReport(userId: string, period: ListeningReportPeriod): Promise<ListeningReport> {
-  const events = await prisma.listenBrainzListen.findMany({
-    where: { userId },
-    select: {
-      listenedAt: true,
-      trackName: true,
-      artistName: true,
-      releaseName: true,
-      recordingMbid: true,
-      durationMs: true,
-      musicMetadata: {
-        select: { status: true, recordingMbid: true, title: true, artistName: true, albumName: true, durationMs: true, tags: true },
-      },
-    },
-    orderBy: { listenedAt: "desc" },
-  });
+  const [events, sources] = await Promise.all([
+    getListeningEvents(userId),
+    prisma.listenBrainzSource.findMany({ where: { userId }, select: { historyImportComplete: true } }),
+  ]);
+  const importComplete = sources.length ? sources.every((source) => source.historyImportComplete) : null;
 
   const empty: ListeningReport = {
     period, periodLabel: periodLabels[period], firstListenAt: null, latestListenAt: null,
@@ -73,17 +65,20 @@ export async function buildListeningReport(userId: string, period: ListeningRepo
     averageListensPerActiveDay: 0, peakDay: null, peakHour: null, favoriteTimeOfDay: null,
     dailyActivity: [], hourlyActivity: Array.from({ length: 24 }, (_, hour) => ({ hour, listens: 0 })),
     weekdayActivity: ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"].map((label, weekday) => ({ weekday, label, listens: 0 })),
-    topArtists: [], topAlbums: [], topTags: [],
+    topArtists: [], topAlbums: [], topTags: [], importComplete, periodStartAt: null,
+    discoveries: { discoveredArtists: [], risingArtists: [], forgottenTracks: [], topTracks: [] },
   };
   if (events.length === 0) return empty;
 
   const latest = events[0]!.listenedAt;
   const first = events.at(-1)!.listenedAt;
   const rangeDays = period === "all" ? null : periodDays[period];
-  const periodStart = rangeDays === null ? null : new Date(latest.getTime() - (rangeDays - 1) * DAY_MS);
-  const selected = periodStart ? events.filter((event) => event.listenedAt >= periodStart) : events;
+  const periodStart = rangeDays === null ? null : new Date(latest.getTime() - rangeDays * DAY_MS);
+  // Equal-length, non-overlapping windows anchored at the latest imported
+  // timestamp: (start, latest] and (previousStart, start].
+  const selected = periodStart ? events.filter((event) => event.listenedAt > periodStart) : events;
   const previousPeriod = periodStart && rangeDays
-    ? events.filter((event) => event.listenedAt < periodStart && event.listenedAt >= new Date(periodStart.getTime() - rangeDays * DAY_MS)).length
+    ? events.filter((event) => event.listenedAt <= periodStart && event.listenedAt > new Date(periodStart.getTime() - rangeDays * DAY_MS)).length
     : null;
 
   const days = new Map<string, { listens: number; epicListens: number }>();
@@ -155,6 +150,8 @@ export async function buildListeningReport(userId: string, period: ListeningRepo
 
   return {
     period, periodLabel: periodLabels[period], firstListenAt: first.toISOString(), latestListenAt: latest.toISOString(),
+    periodStartAt: periodStart?.toISOString() ?? null, importComplete,
+    discoveries: buildListeningDiscoveries(events, periodStart, latest),
     listens: selected.length, previousPeriodListens: previousPeriod, activeDays: days.size,
     uniqueTracks: tracks.size, uniqueArtists: uniqueArtists.size, uniqueAlbums: uniqueAlbums.size,
     knownDurationListens, totalKnownDurationMs, epicListens, longestStreakDays, currentStreakDays,

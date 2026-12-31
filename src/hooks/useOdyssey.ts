@@ -136,9 +136,9 @@ export function useLibraryTrackDetail(search: Pick<URLSearchParams, "toString"> 
   );
 }
 
-export function useListeningReport(period: ListeningReportPeriod) {
+export function useListeningReport(period: ListeningReportPeriod, enabled = true) {
   return useSWR<ListeningReport>(
-    `/api/reports?period=${period}`,
+    enabled ? `/api/reports?period=${period}` : null,
     fetcher<ListeningReport>,
     { revalidateOnFocus: false, keepPreviousData: true, dedupingInterval: 30_000 },
   );

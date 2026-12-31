@@ -530,6 +530,14 @@ export interface ListeningReport {
   topArtists: Array<{ name: string; listens: number; knownDurationMs: number }>;
   topAlbums: Array<{ name: string; artist: string; listens: number }>;
   topTags: Array<{ name: string; listens: number }>;
+  importComplete: boolean | null;
+  periodStartAt: string | null;
+  discoveries: {
+    discoveredArtists: Array<{ name: string; listens: number; firstListenAt: string }>;
+    risingArtists: Array<{ name: string; listens: number; previousListens: number }>;
+    forgottenTracks: Array<{ key: string; title: string; artist: string; listens: number; lastListenAt: string }>;
+    topTracks: Array<{ key: string; title: string; artist: string; listens: number }>;
+  };
 }
 
 export type AchievementCategory = "journey" | "consistency" | "discovery" | "epic" | "catalog";

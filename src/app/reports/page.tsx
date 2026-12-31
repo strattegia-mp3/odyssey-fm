@@ -11,6 +11,7 @@ import {
   CalendarDays,
   Clock3,
   Disc3,
+  Compass,
   Flame,
   LibraryBig,
   Loader2,
@@ -38,13 +39,13 @@ const periods: Array<{ value: ListeningReportPeriod; label: string }> = [
 
 function formatNumber(value: number) { return value.toLocaleString("pt-BR"); }
 function formatHours(value: number) { return value < 60 ? `${Math.round(value)} min` : `${(value / 60).toFixed(value < 600 ? 1 : 0)} h`; }
-function formatDate(iso: string) { return new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "short", year: "numeric" }).format(new Date(iso)).replace(".", ""); }
+function formatDate(iso: string) { return new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(iso)).replace(".", ""); }
 
 export default function ReportsPage() {
   const router = useRouter();
   const { status } = useSession();
   const [period, setPeriod] = useState<ListeningReportPeriod>("90d");
-  const { data: report, error, isLoading, isValidating } = useListeningReport(period);
+  const { data: report, error, isLoading, isValidating } = useListeningReport(period, status === "authenticated");
 
   useEffect(() => {
     if (status === "unauthenticated") router.replace("/login");
@@ -61,7 +62,7 @@ export default function ReportsPage() {
         <header className="mt-8 rounded-3xl border border-[var(--border-default)] bg-[linear-gradient(120deg,rgba(124,58,237,0.18),transparent_50%,rgba(250,204,21,0.08))] p-6 sm:p-8">
           <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
             <div className="max-w-2xl"><p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-[var(--text-accent)]"><Activity size={15} /> Relatório de hábitos</p><h1 className="mt-3 font-display text-3xl font-bold text-[var(--text-primary)] sm:text-4xl">A forma como você <span className="text-gradient-gold">vive a música.</span></h1><p className="mt-3 text-sm leading-relaxed text-[var(--text-secondary)]">Padrões reais extraídos das escutas importadas: ritmo, horários, consistência, descoberta e os nomes que mais marcam a sua biblioteca.</p></div>
-            <div className="flex flex-wrap gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)]/60 p-1">{periods.map((item) => <button key={item.value} type="button" onClick={() => setPeriod(item.value)} className={`cursor-pointer rounded-lg px-3 py-2 text-xs font-semibold transition ${period === item.value ? "bg-[var(--accent-primary)] text-white shadow-[var(--shadow-glow-purple)]" : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"}`}>{item.label}</button>)}</div>
+            <div aria-label="Período do relatório" className="flex flex-wrap gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)]/60 p-1">{periods.map((item) => <button key={item.value} type="button" aria-pressed={period === item.value} onClick={() => setPeriod(item.value)} className={`cursor-pointer rounded-lg px-3 py-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${period === item.value ? "bg-[var(--accent-primary)] text-white shadow-[var(--shadow-glow-purple)]" : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"}`}>{item.label}</button>)}</div>
           </div>
         </header>
 
@@ -78,14 +79,18 @@ function ReportContent({ report, loading }: { report: ListeningReport; loading: 
   const chartActivity = compactDailyActivity(report.dailyActivity);
 
   return <section className={`mt-7 space-y-6 transition-opacity ${loading ? "opacity-70" : "opacity-100"}`}>
-    <div className="flex flex-wrap items-center justify-between gap-3 px-1"><p className="text-sm text-[var(--text-secondary)]"><span className="font-semibold text-[var(--text-primary)]">{report.periodLabel}</span>{report.latestListenAt && <> · até {formatDate(report.latestListenAt)}</>}</p>{loading && <span className="flex items-center gap-1.5 text-xs text-[var(--text-tertiary)]"><Loader2 size={13} className="animate-spin" />Atualizando recorte</span>}</div>
+    <div className="flex flex-wrap items-center justify-between gap-3 px-1"><p className="text-sm text-[var(--text-secondary)]"><span className="font-semibold text-[var(--text-primary)]">{report.periodLabel}</span>{report.latestListenAt && <> · referência: última escuta importada em {formatDate(report.latestListenAt)}</>}</p>{loading && <span role="status" className="flex items-center gap-1.5 text-xs text-[var(--text-tertiary)]"><Loader2 size={13} className="animate-spin" />Atualizando recorte</span>}</div>
+
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-sm text-[var(--text-secondary)]"><p>{report.importComplete === false ? "Importação em andamento: descobertas e comparações refletem somente o histórico já importado." : "As descobertas consideram apenas seu histórico importado; dados anteriores à importação não são conhecidos."}</p><Link href="/sources" className="shrink-0 font-semibold text-[var(--text-accent)] underline underline-offset-4">Ver importação</Link></div>
 
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      <Metric icon={<Music2 size={17} />} label="Escutas" value={formatNumber(report.listens)} detail={change === null ? "primeiro período comparável" : `${change >= 0 ? "+" : ""}${change.toFixed(0)}% versus período anterior`} tone="violet" />
+      <Metric icon={<Music2 size={17} />} label="Escutas" value={formatNumber(report.listens)} detail={change === null ? report.previousPeriodListens === 0 ? "sem escutas no período anterior" : "sem período comparável" : `${change >= 0 ? "+" : ""}${change.toFixed(0)}% versus período anterior`} tone="violet" />
       <Metric icon={<CalendarDays size={17} />} label="Dias ativos" value={formatNumber(report.activeDays)} detail={`${report.averageListensPerActiveDay.toFixed(1)} escutas por dia ativo`} tone="cyan" />
-      <Metric icon={<Flame size={17} />} label="Sequência atual" value={`${report.currentStreakDays} dias`} detail={`recorde: ${report.longestStreakDays} dias consecutivos`} tone="amber" />
-      <Metric icon={<Sparkles size={17} />} label="Escutas épicas" value={formatNumber(report.epicListens)} detail={report.knownDurationListens ? `${epicShare.toFixed(1)}% das faixas com duração` : "aguardando durações"} tone="pink" />
+      <Metric icon={<Flame size={17} />} label="Sequência até a última escuta" value={`${report.currentStreakDays} dias`} detail={`recorde no histórico: ${report.longestStreakDays} dias`} tone="amber" />
+      <Metric icon={<Sparkles size={17} />} label="Escutas épicas" value={formatNumber(report.epicListens)} detail={report.knownDurationListens ? `${epicShare.toFixed(1)}% das escutas com duração` : "aguardando durações"} tone="pink" />
     </div>
+
+    <Discoveries report={report} />
 
     <div className="grid gap-6 xl:grid-cols-[minmax(0,1.55fr)_minmax(20rem,.85fr)]">
       <section className="min-w-0 overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 sm:p-6"><SectionTitle icon={<TrendingUp size={18} />} title="Ritmo de escuta" subtitle="Dias ativos e intensidade no período escolhido." /><ListeningRhythmChart activity={chartActivity} totalDays={report.dailyActivity.length} /></section>
@@ -105,6 +110,25 @@ function ReportContent({ report, loading }: { report: ListeningReport; loading: 
 
     <section className="grid gap-3 rounded-2xl border border-[var(--border-default)] bg-[linear-gradient(135deg,rgba(34,211,238,.08),transparent)] p-5 sm:grid-cols-3 sm:p-6"><Summary icon={<LibraryBig size={18} />} label="Diversidade" value={`${formatNumber(report.uniqueTracks)} faixas`} detail={`${formatNumber(report.uniqueArtists)} artistas e ${formatNumber(report.uniqueAlbums)} álbuns`} /><Summary icon={<Disc3 size={18} />} label="Tempo confirmado" value={formatHours(report.totalKnownDurationMs / 60_000)} detail={`${durationCoverage.toFixed(1)}% das escutas possuem duração`} /><Summary icon={<Music2 size={18} />} label="Período importado" value={report.firstListenAt ? formatDate(report.firstListenAt) : "—"} detail={report.latestListenAt ? `até ${formatDate(report.latestListenAt)}` : ""} /></section>
   </section>;
+}
+
+function Discoveries({ report }: { report: ListeningReport }) {
+  const { discoveredArtists, risingArtists, forgottenTracks, topTracks } = report.discoveries;
+  const search = (value: string) => `/library?${new URLSearchParams({ q: value }).toString()}`;
+  return <section aria-labelledby="discoveries-title" className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 sm:p-6">
+    <div className="flex flex-wrap items-start justify-between gap-4"><div className="max-w-2xl"><h2 id="discoveries-title" className="flex items-center gap-2 font-display text-2xl font-bold text-[var(--text-primary)]"><Compass size={20} className="text-[var(--text-accent)]" /> Descobertas da sua jornada</h2><p className="mt-2 text-sm leading-relaxed text-[var(--text-secondary)]">Uma forma de revisitar a biblioteca e perceber o que mudou. Abra um item para explorá-lo na biblioteca completa.</p></div><Link href="/recap" className="inline-flex min-h-10 items-center rounded-xl border border-violet-400/35 px-4 text-sm font-semibold text-[var(--text-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400">Criar retrospectiva</Link></div>
+    <div className="mt-6 grid gap-6 md:grid-cols-2 xl:grid-cols-4">
+      <DiscoveryList title="Novos no histórico" description="Primeira escuta importada no período escolhido." empty={report.period === "all" ? "Selecione um período para descobrir novas presenças." : "Nenhum artista estreou no histórico importado neste período."} items={discoveredArtists.map((artist) => ({ key: artist.name, title: artist.name, detail: `${formatNumber(artist.listens)} escutas · desde ${formatDate(artist.firstListenAt)}`, href: search(artist.name) }))} />
+      <DiscoveryList title="Em ascensão" description="Artistas com mais escutas que no período anterior; mínimo de duas antes." empty={report.period === "all" ? "Selecione um período para comparar." : "Ainda não há aumentos com dados suficientes para comparar."} items={risingArtists.map((artist) => ({ key: artist.name, title: artist.name, detail: `${formatNumber(artist.previousListens)} → ${formatNumber(artist.listens)} escutas`, href: search(artist.name) }))} />
+      <DiscoveryList title="Para redescobrir" description="Ao menos três escutas no histórico e nenhuma nos 90 dias até a última importada." empty="Ainda não há faixas que atendam a esses critérios." items={forgottenTracks.map((track) => ({ key: track.key, title: track.title, detail: `${track.artist} · ${formatNumber(track.listens)} escutas · última em ${formatDate(track.lastListenAt)}`, href: search(`${track.title} ${track.artist}`) }))} />
+      <DiscoveryList title="Suas mais ouvidas" description="Faixas com mais registros no período selecionado." empty="Nenhuma faixa encontrada neste período." items={topTracks.map((track) => ({ key: track.key, title: track.title, detail: `${track.artist} · ${formatNumber(track.listens)} escutas`, href: search(`${track.title} ${track.artist}`) }))} />
+    </div>
+    <p className="mt-6 border-t border-[var(--border-subtle)] pt-4 text-xs leading-relaxed text-[var(--text-secondary)]">Primeiras escutas são relativas ao histórico importado, não necessariamente à primeira vez que você ouviu o artista. Redescobertas usam todo o histórico importado; os demais destaques seguem o período selecionado. Gravações com identificações diferentes podem aparecer separadas.</p>
+  </section>;
+}
+
+function DiscoveryList({ title, description, empty, items }: { title: string; description: string; empty: string; items: Array<{ key: string; title: string; detail: string; href: string }> }) {
+  return <div className="min-w-0"><h3 className="text-sm font-semibold text-[var(--text-primary)]">{title}</h3><p className="mt-1 min-h-9 text-xs leading-relaxed text-[var(--text-secondary)]">{description}</p>{items.length ? <ol className="mt-4 divide-y divide-[var(--border-subtle)]">{items.map((item) => <li key={item.key}><Link href={item.href} className="block rounded-md py-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"><span className="block break-words text-sm font-semibold text-[var(--text-primary)] [overflow-wrap:anywhere]">{item.title}</span><span className="mt-1 block break-words text-xs leading-relaxed text-[var(--text-secondary)] [overflow-wrap:anywhere]">{item.detail}</span></Link></li>)}</ol> : <p className="mt-4 rounded-xl border border-dashed border-[var(--border-subtle)] p-3 text-xs leading-relaxed text-[var(--text-secondary)]">{empty}</p>}</div>;
 }
 
 function SectionTitle({ icon, title, subtitle }: { icon: ReactNode; title: string; subtitle: string }) { return <div><div className="flex items-center gap-2 text-[var(--text-accent)]">{icon}<h2 className="font-display text-lg font-bold tracking-wide text-[var(--text-primary)]">{title}</h2></div><p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">{subtitle}</p></div>; }
