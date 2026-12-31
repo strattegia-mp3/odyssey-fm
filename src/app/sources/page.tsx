@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Waves,
 } from "lucide-react";
+import type { LibraryPage } from "@/types";
 
 type Preview = {
   username: string;
@@ -32,6 +33,7 @@ type Source = {
   autoImportEnabled: boolean;
   autoImportPausedAt: string | null;
   lastAutomaticImportAt: string | null;
+  lastImportedAt: string | null;
   lastError: string | null;
   metadataPendingCount: number;
 };
@@ -96,6 +98,12 @@ export default function SourcesPage() {
   const [username, setUsername] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [sources, setSources] = useState<Source[]>([]);
+  const [sourcesLoading, setSourcesLoading] = useState(true);
+  const [sourcesError, setSourcesError] = useState<string | null>(null);
+  const [quality, setQuality] = useState<Pick<LibraryPage, "facets" | "quality"> | null>(null);
+  const [qualityCheckedAt, setQualityCheckedAt] = useState<Date | null>(null);
+  const [qualityLoading, setQualityLoading] = useState(false);
+  const [qualityError, setQualityError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [connecting, setConnecting] = useState(false);
@@ -109,12 +117,34 @@ export default function SourcesPage() {
   const linkedPreviewRequestedRef = useRef(new Set<string>());
 
   const loadSources = useCallback(async () => {
-    const response = await fetch("/api/sources/listenbrainz");
-    if (!response.ok) return;
-
-    const json = (await response.json()) as { ok: boolean; data?: Source[] };
-    if (json.ok && json.data) setSources(json.data);
+    try {
+      const response = await fetch("/api/sources/listenbrainz");
+      const json = await readApiResponse<Source[]>(response);
+      if (!response.ok || !json.ok || !json.data) throw new Error("Não foi possível carregar o estado da sincronização.");
+      setSources(json.data);
+      setSourcesError(null);
+    } catch {
+      setSourcesError("Não foi possível carregar o estado da sincronização. Verifique sua conexão e tente novamente.");
+    } finally {
+      setSourcesLoading(false);
+    }
   }, []);
+
+  async function checkQuality() {
+    setQualityLoading(true);
+    setQualityError(null);
+    try {
+      const response = await fetch("/api/library?page=1");
+      const json = await readApiResponse<LibraryPage>(response);
+      if (!response.ok || !json.ok || !json.data) throw new Error("Não foi possível analisar a biblioteca agora.");
+      setQuality({ facets: json.data.facets, quality: json.data.quality });
+      setQualityCheckedAt(new Date());
+    } catch {
+      setQualityError("Não foi possível analisar a biblioteca. Tente novamente em instantes.");
+    } finally {
+      setQualityLoading(false);
+    }
+  }
 
   useEffect(() => {
     const timer = window.setTimeout(() => void loadSources(), 0);
@@ -395,11 +425,15 @@ export default function SourcesPage() {
     stopImportRef.current = true;
     setPauseRequested(true);
     try {
-      await fetch("/api/sources/listenbrainz/import", {
+      const response = await fetch("/api/sources/listenbrainz/import", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ sourceId, action: "pause" }),
       });
+      const json = await readApiResponse(response);
+      if (!response.ok || !json.ok) throw new Error("Não foi possível salvar a pausa. Confira o estado antes de sair.");
+    } catch {
+      setError("Não foi possível salvar a pausa. Confira o estado antes de sair.");
     } finally {
       await loadSources();
     }
@@ -490,15 +524,43 @@ export default function SourcesPage() {
         </Link>
 
         <header className="mt-14 max-w-3xl">
-          <p className="text-sm font-medium text-[var(--text-accent)]">Sua biblioteca</p>
-          <h1 className="mt-3 text-4xl font-bold sm:text-5xl">Sua história, no seu ritmo.</h1>
+          <h1 className="text-4xl font-bold sm:text-5xl">Sincronização e qualidade</h1>
           <p className="mt-4 text-lg leading-relaxed text-[var(--text-secondary)]">
-            Importe o histórico público do ListenBrainz em blocos seguros. Cada mil escutas é salva
-            imediatamente, então você pode fechar a página e retomar quando quiser.
+            Acompanhe seu histórico, descubra quais dados estão faltando e continue de onde parou.
           </p>
         </header>
 
-        <section className="mt-10" aria-label="Conectar ListenBrainz">
+        <section className="glass-card mt-8 p-5 sm:p-7" aria-labelledby="sync-overview-title">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div><h2 id="sync-overview-title" className="font-display text-2xl font-bold">Visão geral</h2><p className="mt-1 text-sm leading-relaxed text-[var(--text-secondary)]">O que já está disponível e o que precisa da sua atenção.</p></div>
+            <button type="button" onClick={() => void loadSources()} disabled={sourcesLoading} className="min-h-10 rounded-lg border border-[var(--border-default)] px-4 text-sm font-semibold text-[var(--text-primary)] hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-400 disabled:opacity-60">Atualizar estado</button>
+          </div>
+          {sourcesLoading ? <p className="mt-5 text-sm text-[var(--text-secondary)]" role="status">Carregando sincronização…</p> : sourcesError ? <p className="mt-5 text-sm text-amber-200" role="alert">{sourcesError}</p> : sources.length === 0 ? <p className="mt-5 text-sm text-[var(--text-secondary)]">Nenhum perfil conectado. Comece pela prévia do ListenBrainz abaixo.</p> : (
+            <div className="mt-5 divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+              {sources.map((source) => {
+                const active = importingSourceId === source.id;
+                const progress = batchProgress?.sourceId === source.id ? batchProgress : null;
+                const scanned = progress?.totalScanned ?? source.historyScannedCount;
+                const estimated = progress?.estimatedTotal ?? source.totalListensEstimate;
+                const pending = progress?.metadataRemaining ?? source.metadataPendingCount;
+                const historyComplete = source.historyImportComplete || Boolean(progress?.historyImportComplete);
+                const needsConfirmation = source.totalListensEstimate === null && source.historyScannedCount === 0 && source.historyImportedCount === 0;
+                const status = active ? "Em andamento nesta página" : needsConfirmation ? "Aguardando confirmação da prévia" : historyComplete && pending === 0 ? "Processamento concluído" : !source.autoImportEnabled ? "Pausado" : "Aguardando retomada nesta página";
+                return <div key={source.id} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between"><div className="min-w-0"><p className="break-all font-semibold text-[var(--text-primary)]">@{source.username}</p><p className="mt-1 text-sm text-[var(--text-secondary)]">{status} · {formatNumber(scanned)}{estimated !== null ? ` de aproximadamente ${formatNumber(estimated)}` : ""} escutas verificadas</p><p className="mt-1 text-xs text-[var(--text-secondary)]">{formatNumber(pending)} escutas aguardam análise de metadados{source.lastImportedAt ? ` · Última importação: ${new Intl.DateTimeFormat("pt-BR", { dateStyle: "medium", timeStyle: "short" }).format(new Date(source.lastImportedAt))}` : ""}</p></div><a href="#historico" className="inline-flex min-h-10 shrink-0 items-center gap-1 text-sm font-semibold text-[var(--text-accent)] hover:underline">Ver ações <ArrowRight size={15} /></a></div>;
+              })}
+            </div>
+          )}
+          <p className="mt-4 text-xs leading-relaxed text-[var(--text-secondary)]">Importação e enriquecimento acontecem enquanto esta página estiver aberta. O ponto salvo permite retomar depois; não há processamento em segundo plano.</p>
+        </section>
+
+        <section className="glass-card mt-5 p-5 sm:p-7" aria-labelledby="quality-title">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between"><div><h2 id="quality-title" className="font-display text-2xl font-bold">Qualidade da biblioteca</h2><p className="mt-1 max-w-2xl text-sm leading-relaxed text-[var(--text-secondary)]">Confira a cobertura e encontre faixas que podem precisar de atenção. A análise considera apenas o histórico já importado.</p></div><button type="button" onClick={() => void checkQuality()} disabled={qualityLoading || sourcesLoading || sources.length === 0} className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-lg bg-[var(--accent-primary)] px-4 text-sm font-semibold text-white hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-400 disabled:cursor-not-allowed disabled:opacity-60">{qualityLoading && <Loader2 size={15} className="animate-spin" />}{qualityLoading ? "Analisando…" : quality ? "Atualizar análise" : "Analisar qualidade"}</button></div>
+          <p className="mt-3 text-xs text-[var(--text-secondary)]">A análise é feita somente quando solicitada para economizar recursos.</p>
+          {qualityError && <p className="mt-4 text-sm text-amber-200" role="alert">{qualityError}</p>}
+          {quality && <div className="mt-5" aria-live="polite"><p className="text-sm text-[var(--text-secondary)]">{formatNumber(quality.facets.all)} faixas agrupadas · {formatNumber(quality.quality.verified)} com correspondência de alta confiança · {formatNumber(quality.quality.pending)} aguardando análise · {formatNumber(quality.quality.review)} em revisão · {formatNumber(quality.quality.unmatched)} sem correspondência segura</p><div className="mt-4 grid gap-2 sm:grid-cols-2">{([ ["missing_duration", "Sem duração"], ["missing_mbid", "Sem identificação"], ["missing_cover", "Sem link de capa"], ["missing_date", "Sem data de lançamento"], ["missing_tags", "Sem tags"], ["unmatched", "Aguardando dados"] ] as const).map(([scope, label]) => <Link key={scope} href={`/library?scope=${scope}`} className="flex min-h-12 items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] px-4 py-2 text-sm hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-400"><span>{label}</span><span className="flex items-center gap-2 text-[var(--text-secondary)]">{formatNumber(quality.facets[scope])}<ChevronRight size={15} /></span></Link>)}</div><p className="mt-4 text-xs text-[var(--text-secondary)]">{qualityCheckedAt ? `Análise feita às ${qualityCheckedAt.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}. ` : ""}Os grupos podem se sobrepor. Atualize a análise após importar ou enriquecer dados.</p></div>}
+        </section>
+
+        <section id="conectar" className="mt-10 scroll-mt-6" aria-label="Conectar ListenBrainz">
           <article className="glass-card border-[var(--border-accent)] p-6 sm:p-8">
             <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
               <div className="flex gap-4">
@@ -613,18 +675,20 @@ export default function SourcesPage() {
         </section>
 
         {sources.length > 0 && (
-          <section className="mt-10" aria-label="Históricos do ListenBrainz">
+          <section id="historico" className="mt-10 scroll-mt-6" aria-label="Históricos do ListenBrainz">
             <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-end">
               <div>
                 <h2 className="font-display text-2xl font-bold">Seu histórico</h2>
                 <p className="mt-1 text-sm text-[var(--text-secondary)]">
-                  O piloto automático processa blocos de 5.000 escutas. O ponto exato fica salvo e é retomado ao voltar ao Odyssey.
+                  O piloto processa blocos de 5.000 escutas enquanto esta página está aberta. O ponto salvo permite retomar depois.
                 </p>
               </div>
               <span className="inline-flex items-center gap-1.5 text-xs text-[var(--text-tertiary)]">
-                <ShieldCheck size={14} /> Retomável automaticamente
+                <ShieldCheck size={14} /> Progresso salvo
               </span>
             </div>
+
+            {error && <p role="alert" className="mt-4 rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 text-sm text-amber-200">{error}</p>}
 
             <div className="mt-4 space-y-4">
               {sources.map((source) => {
@@ -641,6 +705,7 @@ export default function SourcesPage() {
                 const batchPercent = progress ? Math.min(100, Math.round((progress.scannedInBatch / LISTENS_PER_BATCH) * 100)) : 0;
                 const cataloguingOnly = Boolean(importing && progress && progress.scannedInBatch === 0 && progress.metadataRemaining !== null);
                 const autopilotPaused = !source.autoImportEnabled && !complete;
+                const needsConfirmation = source.totalListensEstimate === null && source.historyScannedCount === 0 && source.historyImportedCount === 0;
 
                 return (
                   <article key={source.id} className="glass-card overflow-hidden">
@@ -650,7 +715,7 @@ export default function SourcesPage() {
                           <div className="flex flex-wrap items-center gap-2">
                             <p className="font-body text-lg font-semibold text-[var(--text-primary)]">@{source.username}</p>
                             <span className={`rounded-full px-2 py-1 text-[0.65rem] font-medium uppercase tracking-wider ${complete ? "bg-emerald-500/10 text-emerald-300" : autopilotPaused ? "bg-amber-500/10 text-amber-200" : "bg-violet-500/10 text-violet-300"}`}>
-                              {complete ? "Histórico completo" : autopilotPaused ? "Pausado" : "Piloto automático"}
+                              {complete ? "Processamento concluído" : needsConfirmation ? "Aguardando confirmação" : importing ? "Em andamento" : autopilotPaused ? "Pausado" : "Aguardando retomada"}
                             </span>
                             {importing && <span className="flex items-center gap-1.5 text-[0.68rem] font-medium text-cyan-200"><span className="relative flex h-2 w-2"><span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-cyan-300/60" /><span className="relative inline-flex h-2 w-2 rounded-full bg-cyan-300" /></span>Ao vivo</span>}
                           </div>
@@ -665,7 +730,7 @@ export default function SourcesPage() {
                             </p>
                             <p className="text-sm text-[var(--text-secondary)]">
                               <strong className="block text-xl text-[var(--text-primary)]">{complete ? "Pronto" : total ? formatNumber(remaining) : "—"}</strong>
-                              {complete ? "histórico finalizado" : "escutas restantes"}
+                              {complete ? "histórico finalizado" : "escutas restantes (estimativa)"}
                             </p>
                           </div>
                           {percent !== null && (
@@ -721,14 +786,14 @@ export default function SourcesPage() {
                                       ? `Faltam cerca de ${remainingBatches} blocos. Ao voltar a esta página, o Odyssey retoma do ponto salvo.`
                                       : "O fim do histórico será identificado automaticamente."}
                                 </p>
-                                <button
+                                {needsConfirmation ? <a href="#conectar" className="mt-4 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] px-4 text-sm font-semibold text-white hover:brightness-110">Ver prévia e confirmar <ChevronRight size={16} /></a> : <button
                                   type="button"
                                   onClick={() => void resumeAutopilot(source)}
                                   disabled={importingSourceId !== null}
                                   className="mt-4 inline-flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] px-4 text-sm font-semibold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60"
                                 >
                                   <ChevronRight size={16} /> {autopilotPaused ? "Retomar piloto automático" : "Continuar importação agora"}
-                                </button>
+                                </button>}
                                 {source.metadataPendingCount > 0 && (
                                   <button
                                     type="button"

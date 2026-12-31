@@ -156,7 +156,7 @@ const odysseyDestinations = [
   { href: "/recap", label: "Recap", detail: "Seu cartão compartilhável", icon: Share2 },
   { href: "/achievements", label: "Conquistas", detail: "Marcos da jornada", icon: Trophy },
   { href: "/profile", label: "Perfil", detail: "Conta e identidade", icon: User },
-  { href: "/sources", label: "Importação", detail: "ListenBrainz", icon: Radio },
+  { href: "/sources", label: "Sincronização", detail: "Importação e qualidade", icon: Radio },
 ];
 
 function OdysseyNavigation() {
