@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
 import {
@@ -20,25 +20,17 @@ import {
   Sparkles,
   Tag,
   X,
+  Bookmark,
+  Trash2,
 } from "lucide-react";
 
 import { Header } from "@/components/ThemeLanguageToggle";
 import { useLibraryExplorer } from "@/hooks/useOdyssey";
 import type { LibraryFilters, LibraryTrackScope, LibraryTrackSort } from "@/types";
+import { emptyLibraryFilters, libraryUrl, parseLibraryView, readSavedLibraryViews, type SavedLibraryView } from "@/lib/library-navigation";
 
-const emptyFilters: LibraryFilters = { artist: "", album: "", from: "", to: "", minMinutes: "", maxMinutes: "", minPlays: "" };
+const emptyFilters = emptyLibraryFilters;
 const sortOptions = new Set<LibraryTrackSort>(["plays", "least_played", "recent", "oldest", "duration", "shortest", "title", "artist"]);
-
-function libraryUrl(query: string, scope: LibraryTrackScope, sort: LibraryTrackSort, page: number, filters: LibraryFilters) {
-  const params = new URLSearchParams();
-  if (query.trim()) params.set("q", query.trim());
-  if (scope !== "all") params.set("scope", scope);
-  if (sort !== "plays") params.set("sort", sort);
-  if (page > 1) params.set("page", String(page));
-  for (const [key, value] of Object.entries(filters)) if (value.trim()) params.set(key, value.trim());
-  const search = params.toString();
-  return search ? `/library?${search}` : "/library";
-}
 
 const scopes: Array<{ value: LibraryTrackScope; label: string }> = [
   { value: "all", label: "Todas" },
@@ -64,7 +56,7 @@ function relativeDate(iso: string) {
 
 export default function LibraryPage() {
   const router = useRouter();
-  const { status } = useSession();
+  const { status, data: session } = useSession();
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<LibraryTrackScope>("all");
   const [sort, setSort] = useState<LibraryTrackSort>("plays");
@@ -74,6 +66,13 @@ export default function LibraryPage() {
   const [filterError, setFilterError] = useState("");
   const [ready, setReady] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [savedViews, setSavedViews] = useState<SavedLibraryView[]>([]);
+  const [lastView, setLastView] = useState<string | null>(null);
+  const [viewName, setViewName] = useState("");
+  const [viewMessage, setViewMessage] = useState("");
+  const [viewsLoadedFor, setViewsLoadedFor] = useState<string | null>(null);
+  const scrollRestored = useRef(false);
+  const userId = session?.user?.id;
   const { data, error, isLoading, isValidating, mutate } = useLibraryExplorer({ query: searchQuery, scope, sort, page, filters, enabled: status === "authenticated" && ready });
 
   useEffect(() => {
@@ -92,6 +91,47 @@ export default function LibraryPage() {
     if (Number.isSafeInteger(nextPage) && nextPage > 0) setPage(nextPage);
     setDraft(nextFilters); setFilters(nextFilters); setReady(true);
   }, []);
+
+  useEffect(() => {
+    if (!userId) return;
+    try {
+      const stored = readSavedLibraryViews(window.localStorage.getItem(`odyssey:library:views:${userId}`));
+      const last = window.localStorage.getItem(`odyssey:library:last:${userId}`);
+      // Client-side storage is isolated per authenticated account and never trusted as a route.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setSavedViews(stored); setLastView(last && parseLibraryView(last) ? last : null); setViewsLoadedFor(userId);
+    } catch {
+      setSavedViews([]); setLastView(null); setViewsLoadedFor(userId);
+      setViewMessage("Não foi possível acessar as explorações salvas neste navegador.");
+    }
+  }, [userId]);
+
+  const currentUrl = libraryUrl(query, scope, sort, page, filters);
+  useEffect(() => {
+    if (!ready || !userId || viewsLoadedFor !== userId || currentUrl === "/library") return;
+    const timer = window.setTimeout(() => {
+      try { window.localStorage.setItem(`odyssey:library:last:${userId}`, currentUrl); setLastView(currentUrl); } catch { /* Browsing still works without storage. */ }
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [currentUrl, ready, userId, viewsLoadedFor]);
+
+  useEffect(() => {
+    if (!ready || !userId || !data || isValidating || query !== searchQuery || scrollRestored.current) return;
+    try {
+      const key = `odyssey:library:scroll:${userId}`;
+      const raw = window.sessionStorage.getItem(key);
+      if (!raw) return;
+      const saved: unknown = JSON.parse(raw);
+      if (!saved || typeof saved !== "object") { window.sessionStorage.removeItem(key); return; }
+      const position = saved as { url?: unknown; y?: unknown; at?: unknown };
+      if (typeof position.at !== "number" || Date.now() - position.at > 30 * 60_000 || position.at > Date.now() || typeof position.y !== "number" || !Number.isFinite(position.y) || position.y < 0) { window.sessionStorage.removeItem(key); return; }
+      if (position.url !== currentUrl) return;
+      scrollRestored.current = true;
+      window.sessionStorage.removeItem(key);
+      const y = position.y;
+      window.requestAnimationFrame(() => window.scrollTo({ top: y, behavior: "instant" }));
+    } catch { /* Storage or scrolling may be unavailable. */ }
+  }, [currentUrl, data, isValidating, query, ready, searchQuery, userId]);
 
   useEffect(() => {
     if (ready) window.history.replaceState(window.history.state, "", libraryUrl(query, scope, sort, page, filters));
@@ -116,6 +156,36 @@ export default function LibraryPage() {
       setFilterError("Confira o período e os limites de duração e escutas."); return;
     }
     setFilters({ ...draft, artist: draft.artist.trim().slice(0, 120), album: draft.album.trim().slice(0, 120) }); setPage(1); setFilterError("");
+  };
+
+  const applySavedView = (url: string) => {
+    const view = parseLibraryView(url);
+    if (!view) { setViewMessage("Esta exploração salva não é válida."); return; }
+    setQuery(view.query); setSearchQuery(view.query); setScope(view.scope); setSort(view.sort); setPage(view.page); setFilters(view.filters); setDraft(view.filters); setFilterError("");
+    setViewMessage("Exploração aplicada. Os resultados estão sendo atualizados.");
+  };
+
+  const saveView = () => {
+    const name = viewName.trim();
+    if (!name) { setViewMessage("Dê um nome à exploração antes de salvá-la."); return; }
+    if (!userId || viewsLoadedFor !== userId) { setViewMessage("Aguarde a conta ser carregada para salvar."); return; }
+    if (savedViews.length >= 20) { setViewMessage("Limite de 20 explorações salvas. Remova uma para adicionar outra."); return; }
+    if (savedViews.some((view) => view.name.toLocaleLowerCase("pt-BR") === name.toLocaleLowerCase("pt-BR"))) { setViewMessage("Já existe uma exploração com esse nome."); return; }
+    const next = [...savedViews, { id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, name, url: libraryUrl(query, scope, sort, 1, filters) }];
+    try { window.localStorage.setItem(`odyssey:library:views:${userId}`, JSON.stringify(next)); setSavedViews(next); setViewName(""); setViewMessage("Exploração salva neste navegador."); }
+    catch { setViewMessage("Não foi possível salvar neste navegador. Verifique as permissões de armazenamento."); }
+  };
+
+  const removeView = (id: string) => {
+    if (!userId) return;
+    const next = savedViews.filter((view) => view.id !== id);
+    try { window.localStorage.setItem(`odyssey:library:views:${userId}`, JSON.stringify(next)); setSavedViews(next); setViewMessage("Exploração removida."); }
+    catch { setViewMessage("Não foi possível remover a exploração neste navegador."); }
+  };
+
+  const rememberPosition = () => {
+    if (!userId) return;
+    try { window.sessionStorage.setItem(`odyssey:library:scroll:${userId}`, JSON.stringify({ url: currentUrl, y: window.scrollY, at: Date.now() })); } catch { /* Navigation remains available. */ }
   };
 
   if (status === "loading" || !ready) return <main aria-label="Carregando biblioteca" className="min-h-dvh bg-[var(--bg-base)] px-4 py-20"><div className="mx-auto max-w-7xl"><LibrarySkeleton /></div></main>;
@@ -190,6 +260,7 @@ export default function LibraryPage() {
               return <button key={item.value} type="button" aria-pressed={scope === item.value} onClick={() => resetPage(item.value)} className={`inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 ${scope === item.value ? "border-violet-400/50 bg-violet-500/15 text-violet-100" : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-accent)] hover:text-[var(--text-primary)]"}`}><span>{item.label}</span>{typeof count === "number" && <span className="font-stat text-[0.65rem] opacity-70">{count.toLocaleString("pt-BR")}</span>}</button>;
             })}
           </div>
+          {lastView && lastView !== currentUrl && <button type="button" onClick={() => applySavedView(lastView)} className="mt-4 inline-flex min-h-10 items-center gap-2 rounded-lg border border-violet-400/30 px-3 text-sm font-semibold text-[var(--text-accent)] hover:bg-violet-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"><Clock3 size={15} /> Retomar última exploração</button>}
           <details className="group mt-4 border-t border-[var(--border-subtle)] pt-4">
             <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-3 text-sm font-semibold text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"><span className="flex items-center gap-2"><Filter size={16} className="text-[var(--text-accent)]" /> Filtros avançados {activeFilters > 0 && <span className="rounded-full bg-violet-500/15 px-2 py-0.5 text-xs text-violet-200">{activeFilters} ativos</span>}</span><ChevronRight size={16} className="transition-transform group-open:rotate-90" /></summary>
             <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -204,6 +275,15 @@ export default function LibraryPage() {
             <p className="mt-4 text-xs leading-relaxed text-[var(--text-secondary)]">O período considera a data das escutas em UTC; contagens e ordenação refletem somente esse período. Filtros de duração excluem faixas sem duração conhecida. O detalhe da faixa mostra todo o histórico importado.</p>
             {filterError && <p role="alert" className="mt-3 text-sm text-red-300">{filterError}</p>}
             <div className="mt-4 flex flex-wrap gap-3"><button type="button" onClick={applyFilters} className="min-h-10 rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400">Aplicar filtros</button><button type="button" onClick={() => { setDraft(emptyFilters); setFilters(emptyFilters); setPage(1); setFilterError(""); }} className="min-h-10 rounded-xl border border-[var(--border-default)] px-4 text-sm font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400">Limpar filtros</button></div>
+          </details>
+          <details className="group mt-4 border-t border-[var(--border-subtle)] pt-4">
+            <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-3 text-sm font-semibold text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"><span className="flex items-center gap-2"><Bookmark size={16} className="text-[var(--text-accent)]" /> Suas explorações {savedViews.length > 0 && <span className="text-xs font-normal text-[var(--text-secondary)]">{savedViews.length} salvas</span>}</span><ChevronRight size={16} className="transition-transform group-open:rotate-90" /></summary>
+            <div className="mt-3 space-y-4">
+              <p className="text-sm leading-relaxed text-[var(--text-secondary)]">Guarde uma combinação de busca, ordenação e filtros para voltar a ela quando quiser. As explorações ficam apenas neste navegador e nesta conta.</p>
+              <form onSubmit={(event) => { event.preventDefault(); saveView(); }} className="flex flex-col gap-2 sm:flex-row sm:items-end"><label className="min-w-0 flex-1 text-xs font-medium text-[var(--text-secondary)]">Nome da exploração<input value={viewName} onChange={(event) => setViewName(event.target.value)} maxLength={60} placeholder="Ex.: Épicas para revisitar" className="mt-2 h-11 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 text-sm text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400" /></label><button type="submit" disabled={!userId || viewsLoadedFor !== userId} className="min-h-11 rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 disabled:opacity-50">Salvar filtros atuais</button></form>
+              {savedViews.length > 0 ? <ul className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">{savedViews.map((view) => <li key={view.id} className="flex items-center gap-2 py-2"><button type="button" onClick={() => applySavedView(view.url)} className="min-h-10 min-w-0 flex-1 break-words rounded-lg px-2 text-left text-sm font-medium text-[var(--text-primary)] hover:bg-white/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400">{view.name}</button><button type="button" onClick={() => removeView(view.id)} aria-label={`Remover exploração ${view.name}`} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-red-500/10 hover:text-red-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"><Trash2 size={16} /></button></li>)}</ul> : <p className="text-sm text-[var(--text-secondary)]">Você ainda não salvou nenhuma exploração.</p>}
+              {viewMessage && <p role="status" className="text-sm text-[var(--text-secondary)]">{viewMessage}</p>}
+            </div>
           </details>
         </section>
 
@@ -220,7 +300,7 @@ export default function LibraryPage() {
           ) : (
             <div className="overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)]">
               <div className="hidden grid-cols-[minmax(18rem,1.4fr)_minmax(10rem,0.8fr)_auto_auto_auto] gap-5 border-b border-[var(--border-subtle)] px-5 py-3 text-[0.65rem] font-semibold uppercase tracking-[0.12em] text-[var(--text-tertiary)] md:grid"><span>Faixa</span><span>Álbum e metadados</span><span>Duração</span><span>Escutas</span><span className="sr-only">Detalhes</span></div>
-              <div className="divide-y divide-[var(--border-subtle)]">{data?.items.map((track) => <LibraryRow key={track.key} track={track} returnTo={libraryUrl(query, scope, sort, page, filters)} />)}</div>
+              <div className="divide-y divide-[var(--border-subtle)]">{data?.items.map((track) => <LibraryRow key={track.key} track={track} returnTo={currentUrl} onNavigate={rememberPosition} />)}</div>
             </div>
           )}
         </section>
@@ -246,7 +326,7 @@ function QualityInsight({ label, value, detail, tone }: { label: string; value?:
   return <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)]/45 px-3 py-3"><p className="text-[0.67rem] font-semibold uppercase tracking-[0.12em] text-[var(--text-tertiary)]">{label}</p><p className={`mt-1 font-stat text-xl font-bold ${color}`}>{value?.toLocaleString("pt-BR") ?? "—"}</p><p className="mt-0.5 text-[0.68rem] text-[var(--text-tertiary)]">{detail}</p></div>;
 }
 
-function LibraryRow({ track, returnTo }: { track: import("@/types").LibraryTrack; returnTo: string }) {
+function LibraryRow({ track, returnTo, onNavigate }: { track: import("@/types").LibraryTrack; returnTo: string; onNavigate: () => void }) {
   const epic = (track.durationMs ?? 0) >= 8 * 60 * 1000;
   const params = new URLSearchParams();
   if (track.identity.musicMetadataId) params.set("metadataId", track.identity.musicMetadataId);
@@ -263,7 +343,7 @@ function LibraryRow({ track, returnTo }: { track: import("@/types").LibraryTrack
     <div className="min-w-0"><p title={track.album ?? undefined} className="break-words text-sm text-[var(--text-secondary)] [overflow-wrap:anywhere]">{track.album ?? "Lançamento não informado"}</p><div className="mt-1 flex flex-wrap gap-1.5">{track.metadata.releaseDate && <span className="inline-flex items-center gap-1 text-[0.68rem] text-[var(--text-tertiary)]"><CalendarDays size={11} />{track.metadata.releaseDate.slice(0, 4)}</span>}{track.metadata.tags.slice(0, 2).map((tag) => <span key={tag} className="inline-flex items-center gap-1 rounded-md bg-violet-500/10 px-1.5 py-0.5 text-[0.65rem] text-violet-200"><Tag size={10} />{tag}</span>)}</div></div>
     <div className="flex items-center gap-2 text-sm text-[var(--text-secondary)]"><Clock3 size={14} className="text-[var(--text-tertiary)]" /><span className={epic ? "font-semibold text-amber-200" : ""}>{track.durationFormatted}</span></div>
     <div className="text-left md:text-right"><p className="font-stat text-lg font-bold text-[var(--text-primary)]">{track.playCount.toLocaleString("pt-BR")}</p><p className="text-[0.68rem] text-[var(--text-tertiary)]">última: {relativeDate(track.lastPlayedAt)}</p></div>
-    <Link prefetch={false} href={`/library/track?${params.toString()}`} aria-label={`Ver detalhes de ${track.title}`} className="inline-flex h-9 w-fit cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-violet-400/50 hover:bg-violet-500/10 hover:text-violet-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"><span>Detalhes</span><ChevronRight size={14} /></Link>
+    <Link prefetch={false} onNavigate={onNavigate} href={`/library/track?${params.toString()}`} aria-label={`Ver detalhes de ${track.title}`} className="inline-flex h-9 w-fit cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] px-3 text-xs font-semibold text-[var(--text-secondary)] transition hover:border-violet-400/50 hover:bg-violet-500/10 hover:text-violet-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"><span>Detalhes</span><ChevronRight size={14} /></Link>
   </article>;
 }
 

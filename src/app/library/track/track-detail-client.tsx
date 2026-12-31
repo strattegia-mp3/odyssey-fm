@@ -66,7 +66,7 @@ export function TrackDetailClient() {
   return <div className="min-h-dvh bg-[var(--bg-base)]">
     <Header syncState={{ isSyncing: false, lastSyncedAt: null, error: null }} onSync={() => router.push("/sources")} syncLabel="Atualizar escutas" />
     <main className="mx-auto w-full max-w-7xl px-4 py-7 sm:px-6 sm:py-10 lg:py-12">
-      <Link href={returnTo} className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"><ArrowLeft size={16} /> Voltar à biblioteca</Link>
+      <Link href={returnTo} scroll={false} className="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"><ArrowLeft size={16} /> Voltar à biblioteca</Link>
       {error || !data ? <DetailError error={error?.message} /> : <TrackDetail detail={data} />}
     </main>
   </div>;
